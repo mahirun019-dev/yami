@@ -1455,3 +1455,126 @@ html[data-embed="argon"][data-theme] .modal-layer .form-grid textarea {
   field-sizing: content;
   line-height: 1.5;
 }
+
+/* ---- Every dialog's fields, not just the company form ------------------- */
+
+html[data-embed="argon"][data-theme] .modal-layer input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+html[data-embed="argon"][data-theme] .modal-layer select,
+html[data-embed="argon"][data-theme] .modal-layer textarea {
+  font-size: calc(13px * var(--reading-scale, 1)) !important;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+html[data-embed="argon"][data-theme] .modal-layer select {
+  height: calc(34px * var(--reading-scale, 1)) !important;
+  min-height: calc(34px * var(--reading-scale, 1)) !important;
+}
+
+/* Group headings inside a form (開催形式) read like every other field label. */
+html[data-embed="argon"][data-theme] .modal-layer fieldset > legend {
+  margin-bottom: 5px !important;
+  padding: 0;
+  color: var(--text-secondary) !important;
+  font-size: calc(12px * var(--reading-scale, 1)) !important;
+  font-weight: 500 !important;
+}
+
+/* Choice rows (対面 / オンライン / 未定): Argon's SlidingPicker — one track, an accent plate that glides to the
+ * chosen option. */
+html[data-embed="argon"][data-theme] .modal-layer .mode-options {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 !important;
+  height: calc(32px * var(--reading-scale, 1));
+  padding: 2px;
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+  background: var(--embed-dialog-muted-bg);
+  --embed-choice: 0;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .mode-options:has(> label:nth-child(2).selected) { --embed-choice: 1; }
+html[data-embed="argon"][data-theme] .modal-layer .mode-options:has(> label:nth-child(3).selected) { --embed-choice: 2; }
+
+html[data-embed="argon"][data-theme] .modal-layer .mode-options::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: 7px;
+  background: var(--embed-accent-fill);
+  transform: translateX(calc(var(--embed-choice) * 100%));
+  transition: transform 300ms cubic-bezier(0.3, 1.25, 0.5, 1);
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .mode-options:not(:has(> label.selected))::before {
+  opacity: 0;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .mode-options > label {
+  position: relative;
+  z-index: 1;
+  min-height: 0 !important;
+  height: 100%;
+  border: 0 !important;
+  border-radius: 7px !important;
+  color: var(--text-primary) !important;
+  background: transparent !important;
+  font-size: calc(13px * var(--reading-scale, 1)) !important;
+  font-weight: 500 !important;
+  transition: color 160ms ease;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .mode-options > label.selected {
+  color: var(--embed-accent-on-fill) !important;
+  font-weight: 600 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-embed="argon"][data-theme] .modal-layer .mode-options::before { transition: none; }
+}
+
+/* 日程を削除: a quiet destructive text button at the left of the footer row, not a full-width outlined bar. */
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button {
+  grid-column: 1 / 2 !important;
+  justify-self: start;
+  align-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  margin: 6px 0 0 !important;
+  padding: 0 10px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  color: var(--danger, #d4534d) !important;
+  background: transparent !important;
+  font-size: calc(13px * var(--reading-scale, 1)) !important;
+  font-weight: 600 !important;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button:hover {
+  background: color-mix(in srgb, var(--danger, #d4534d) 12%, transparent) !important;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button svg {
+  width: 15px;
+  height: 15px;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button + .form-actions {
+  grid-column: 2 / 3 !important;
+}
+
+/* One-column dialog (narrow Argon window): delete sits on its own row above the buttons. */
+@media (max-width: 767px) {
+  html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button,
+  html[data-embed="argon"][data-theme] .modal-layer .form-grid > .delete-event-button + .form-actions {
+    grid-column: 1 / -1 !important;
+  }
+}

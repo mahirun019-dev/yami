@@ -4470,7 +4470,7 @@ function EventForm({
   };
   return (
     <>
-      <Modal title={initial ? t.edit : t.addEvent} close={close}>
+      <Modal title={initial ? (t.editSchedule || t.edit) : t.addEvent} close={close}>
       <form ref={formRef} className="form-grid" onSubmit={handleSubmit}>
         <label>
           <span>{t.company}</span>
@@ -4516,7 +4516,8 @@ function EventForm({
           </label>}
         </>}
         <label>
-          <span>{t.due}</span>
+          {/* Documents and tests have a deadline; briefings and interviews happen at a time. */}
+          <span>{["es", "web_test", "resume"].includes(eventType) ? t.due : (t.language === "言語" ? "日時" : t.language === "Language" ? "Date & time" : "时间")}</span>
           <input
             name="startsAt"
             type="datetime-local"
