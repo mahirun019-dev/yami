@@ -6,6 +6,9 @@ import { CheckError, SourceTrace, requestText } from './reliability';
 const RECRUITMENT = /(エントリー|プレエントリー|応募|募集|新卒|採用|説明会|セミナー|予約|インターン|オープン[・\s-]?カンパニー|ES|エントリーシート|提出|締切|適性検査|Web\s*テスト|面接|選考|受付開始|受付終了)/i;
 const HIGH_CONFIDENCE_RECRUITMENT = /(募集(?:を)?終了|受付終了|エントリー受付中|応募受付中|説明会受付中|予約受付中|採用予定|募集要項|新卒採用|採用情報|募集職種|採用スケジュール)/i;
 const COMPANY_SECTION = /(会社概要|会社情報|会社データ|企業概要|企業情報|採用データ|採用情報|募集要項|募集コース|募集職種|仕事内容|職務内容|応募資格|応募条件|採用人数|採用実績|選考フロー|選考方法|選考情報|説明会|セミナー|インターン|オープン[・\s-]?カンパニー|勤務条件|勤務地|待遇|福利厚生|初任給|給与|休日|休暇|企業からのお知らせ|会社からのお知らせ|採用のお知らせ|採用後の待遇|採用担当者からの伝言板|問合せ先|問い合わせ先)/i;
+// Sections that describe the company rather than recruiting. Rewording here (business overview, job description prose)
+// is not a recruitment update, so only lines that mention recruiting count.
+const PROFILE_SECTION = /^(?:会社概要|会社情報|会社データ|企業概要|企業情報|企業データ|事業内容|仕事内容|具体的な仕事内容|職務内容|会社紹介|企業紹介)$/;
 const PLATFORM_SECTION = /(おすすめ企業|オススメ企業|関連企業|関連会社|類似企業|あなたへのおすすめ|注目企業|他社一覧|企業一覧|検討リスト|エントリー予約リスト|ランキング|人気企業|広告|スポンサー|キャンペーン|閲覧履歴|最近見た企業|(?:マイナビ|リクナビ|サイト|運営|プラットフォーム)からのお知らせ|メンテナンス(?:情報|のお知らせ))/i;
 const PERSONALIZED_LINE = /(マイページ|ログイン|ログアウト|会員登録|閲覧履歴|お気に入り登録|保存した企業|応募済み|エントリー予約|予約リスト|(?:エントリー|応募|予約).{0,40}(?:追加|登録|完了|しました|済み|一覧|リスト)|(?:追加|登録|完了|しました|済み|一覧|リスト).{0,40}(?:エントリー|応募|予約))/i;
 const SNAPSHOT_VERSION = 4;
@@ -689,6 +692,46 @@ export function redactDiagnosticLine(value: string): string {
   return reason ? `[${reason}]` : line.slice(0, 240);
 }
 
+/// Numbers, dates and links in a line: an edit that keeps all of them is wording, not new information.
+function lineFacts(line: string): string {
+  const text = normalizeLine(line);
+  const urls = text.match(/https?:\/\/\S+/g) || [];
+  const numbers = text.replace(/https?:\/\/\S+/g, ' ').match(/\d+/g) || [];
+  return [...urls, ...numbers].join('|');
+}
+
+/// Characters that differ between two lines once punctuation and spaces are dropped (insertions + deletions).
+function changedCharacters(left: string, right: string): number {
+  const normalize = (value: string) => Array.from(normalizeLine(value).toLowerCase().replace(/[\p{P}\p{S}\s]/gu, ''));
+  const a = normalize(left), b = normalize(right);
+  let row = new Array<number>(b.length + 1).fill(0);
+  for (const char of a) {
+    const next = [0];
+    for (let index = 0; index < b.length; index += 1) next.push(char === b[index] ? row[index] + 1 : Math.max(row[index + 1], next[index]));
+    row = next;
+  }
+  return a.length + b.length - 2 * row[b.length];
+}
+
+/// Pairs each removed line with the closest added line in the same section. A pair that differs by only a few characters
+/// (at most 2, or 12% of the longer line) and keeps the same numbers, dates and links is a typo / wording / punctuation
+/// edit, and neither side is reported. Appending a sentence or changing any figure is still a change.
+function cosmeticEdits<T extends { text: string; section: SnapshotSection }>(removed: T[], added: T[]): Set<T> {
+  const cosmetic = new Set<T>();
+  for (const before of removed) {
+    let best: T | null = null, bestChanged = Infinity;
+    for (const after of added) {
+      if (cosmetic.has(after) || after.section.label !== before.section.label || after.section.selector !== before.section.selector) continue;
+      const changed = changedCharacters(before.text, after.text);
+      if (changed < bestChanged) { best = after; bestChanged = changed; }
+    }
+    if (!best || lineFacts(before.text) !== lineFacts(best.text)) continue;
+    const longer = Math.max(Array.from(before.text).length, Array.from(best.text).length);
+    if (bestChanged <= Math.max(2, Math.floor(longer * 0.12))) { cosmetic.add(before); cosmetic.add(best); }
+  }
+  return cosmetic;
+}
+
 export function compareSnapshots(before: string | null | undefined, after: RecruitmentAnalysis): SnapshotChange | null {
   const previous = parseSnapshot(before);
   if (!previous || previous.adapter !== after.adapter || previous.selector !== after.selector) return null;
@@ -698,12 +741,15 @@ export function compareSnapshots(before: string | null | undefined, after: Recru
   for (const section of after.sections) for (const line of section.lines) if (!newRecords.has(line)) newRecords.set(line, section);
   const isMeaningful = (line: string, section: SnapshotSection) => {
     if (line.length < 2 || ignoredReason(line)) return false;
-    return section.scope === 'company' ? COMPANY_SECTION.test(section.label) : section.meaningfulLines.includes(line) && RECRUITMENT.test(line);
+    if (section.scope !== 'company') return section.meaningfulLines.includes(line) && RECRUITMENT.test(line);
+    if (PROFILE_SECTION.test(normalizeLine(section.label))) return RECRUITMENT.test(line);
+    return COMPANY_SECTION.test(section.label);
   };
   const addedRecords = [...newRecords].filter(([line]) => !oldRecords.has(line)).map(([text, section]) => ({ text, section }));
   const removedRecords = [...oldRecords].filter(([line]) => !newRecords.has(line)).map(([text, section]) => ({ text, section }));
-  const meaningfulAdded = addedRecords.filter(({ text, section }) => isMeaningful(text, section));
-  const meaningfulRemoved = removedRecords.filter(({ text, section }) => isMeaningful(text, section));
+  const cosmetic = cosmeticEdits(removedRecords, addedRecords);
+  const meaningfulAdded = addedRecords.filter((record) => !cosmetic.has(record) && isMeaningful(record.text, record.section));
+  const meaningfulRemoved = removedRecords.filter((record) => !cosmetic.has(record) && isMeaningful(record.text, record.section));
   if (!meaningfulAdded.length && !meaningfulRemoved.length) return null;
   const uniqueAdded = [...new Map(meaningfulAdded.map((record) => [record.text, record])).values()];
   const uniqueRemoved = [...new Map(meaningfulRemoved.map((record) => [record.text, record])).values()];

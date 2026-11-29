@@ -21,6 +21,9 @@ type MynaviPageOptions = {
   pageCompanyName?: string;
   expectedCompanyName?: string;
   entryMarkup?: string;
+  profile?: string;
+  benefits?: string;
+  notice?: string;
 };
 
 function mynaviPage(options: MynaviPageOptions = {}) {
@@ -51,8 +54,9 @@ function mynaviPage(options: MynaviPageOptions = {}) {
           <div class="companySec"><h2>勤務地</h2><p>${options.location || '東京都'}</p></div>
           <div class="companySec"><h2>募集要項・採用フロー</h2><p>${options.selectionFlow || '書類選考、一次面接'}</p></div>
           <div class="companySec"><h2>説明会・セミナー</h2><p>開催日：${options.briefingDate || '10/20'}</p></div>
-          <div class="companySec"><h2>採用後の待遇</h2><p>初任給 250,000円、福利厚生あり。</p></div>
-          <div class="companySec"><h2>企業からのお知らせ</h2><p>採用情報を公開しています。</p><p>最終更新日：${options.updated || '2026/2/4'}</p></div>
+          <div class="companySec"><h2>会社概要</h2><p>${options.profile || '当社はクラウドサービスの開発と運用を通じて、お客様の業務改善を支援しています。'}</p></div>
+          <div class="companySec"><h2>採用後の待遇</h2><p>${options.benefits || '初任給 250,000円、福利厚生あり。'}</p></div>
+          <div class="companySec"><h2>企業からのお知らせ</h2><p>${options.notice || '採用情報を公開しています。2028年卒向けの募集は随時更新します。'}</p><p>最終更新日：${options.updated || '2026/2/4'}</p></div>
           ${options.entryMarkup || ''}
           <div class="session-ui"><p>${options.login || 'ログインしてマイページをご利用ください'}</p><p>${options.reservation || ''}</p></div>
           ${options.recommendationInsideCompanyInfo ? recommendationModule : ''}
@@ -382,4 +386,33 @@ test('TEST 8: missing, legacy, and extractor-incompatible snapshots silently est
   const changedAdapter = { ...current, adapter: 'new-adapter' };
   assert.equal(hasCompatibleSnapshot(first, changedAdapter), false);
   assert.equal(compareSnapshots(first, changedAdapter), null);
+});
+
+test('rewording the company overview (会社概要) is not a recruitment update', () => {
+  const before = analyzeMynavi();
+  const after = analyzeMynavi({ profile: '当社はクラウドサービスの企画・開発・運用を通じて、お客様のDX推進を支援しております。' });
+  assert.ok(before.sections.some((section) => section.label === '会社概要'));
+  assert.equal(compareSnapshots(serializeSnapshot(before), after), null);
+});
+
+test('a recruiting line added to the company overview is still reported', () => {
+  const before = analyzeMynavi();
+  const after = analyzeMynavi({ profile: '2028年卒 新卒採用の説明会を実施中です。' });
+  assert.ok(compareSnapshots(serializeSnapshot(before), after));
+});
+
+test('punctuation and wording edits that keep every number are ignored', () => {
+  const before = analyzeMynavi();
+  for (const notice of ['採用情報を公開しております。2028年卒向けの募集は随時更新します。', '採用情報を公開しています！2028年卒向けの募集は、随時更新します']) {
+    assert.equal(compareSnapshots(serializeSnapshot(before), analyzeMynavi({ notice })), null, notice);
+  }
+  assert.equal(compareSnapshots(serializeSnapshot(before), analyzeMynavi({ benefits: '初任給 250,000円。福利厚生あり' })), null);
+});
+
+test('the same sentence with a changed number is reported', () => {
+  const before = analyzeMynavi();
+  const change = compareSnapshots(serializeSnapshot(before), analyzeMynavi({ benefits: '初任給 260,000円、福利厚生あり。' }));
+  assert.ok(change);
+  assert.ok(change.added.some((item) => item.text.includes('260,000')));
+  assert.ok(compareSnapshots(serializeSnapshot(before), analyzeMynavi({ notice: '採用情報を公開しています。2029年卒向けの募集は随時更新します。' })));
 });
