@@ -12,6 +12,15 @@ const PRODUCT_UPDATE_READ_KEY = 'yami-product-update-read-ids';
 const PRODUCT_UPDATE_READ_EVENT = 'yami:product-update-read-state-change';
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [{
+  id: '2026-11-29-yami-company-form-polish',
+  date: '2026-11-29',
+  title: { ja: '企業の追加・編集画面を見やすくしました', zh: '企业新增与编辑弹窗更易用了' },
+  summary: { ja: '入力欄の配置を整え、メモと採用ページを読みやすくしました。Argon 内ではダイアログの開閉がなめらかになります。', zh: '整理了输入框的排列，备注和招聘页面更易读。在 Argon 中弹窗的打开和关闭更顺滑。' },
+  changes: {
+    ja: ['項目名が入力欄のすぐ上に表示されるようになりました', '採用ページの入力欄を全幅にし、メモ欄を広くしました', 'Argon 内ではダイアログが閉じるときにも縮小しながら消えます'],
+    zh: ['字段名称紧贴在输入框上方', '招聘页面输入框改为整行宽，备注框更大', '在 Argon 中弹窗关闭时也会缩小淡出'],
+  },
+}, {
   id: '2026-11-18-yami-argon-glass-cards-and-polish',
   date: '2026-11-18',
   title: { ja: 'Argon 内の操作性と狭幅レイアウト・遷移アニメーションを改善しました', zh: '完善了 Argon 内的交互细节、模板编辑动画与窄窗口适配' },

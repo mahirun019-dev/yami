@@ -223,14 +223,25 @@ export function installEmbedNavigation(current: () => EmbedPage, go: (page: Embe
     workspace.style.webkitMaskSize = `${w}px ${h}px`;
     workspace.style.maskSize = `${w}px ${h}px`;
   };
+  // The card's layout box, ignoring its open/close scale: Argon animates its glass with the same scale itself, so
+  // the rect it gets must not shrink and grow along with the CSS animation.
+  const layoutRect = (el: HTMLElement) => {
+    const parent = el.offsetParent as HTMLElement | null;
+    if (!parent) return el.getBoundingClientRect();
+    const p = parent.getBoundingClientRect();
+    return { left: p.left + parent.clientLeft + el.offsetLeft, top: p.top + parent.clientTop + el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
+  };
   const syncModalRect = () => {
-    const el = document.querySelector<HTMLElement>(modalSelector);
-    if (!el || el.closest('.is-closing')) {
+    const candidates = [...document.querySelectorAll<HTMLElement>(modalSelector)];
+    const el = candidates.find((candidate) => !candidate.closest('.is-closing'));
+    const closing = candidates.find((candidate) => candidate.closest('.is-closing'));
+    if (!el) {
       if (observedEl) {
         resizeObs?.disconnect();
         observedEl = null;
       }
-      applyWorkspaceCutout(null);
+      // While a card plays its exit the page stays cut out under it, so the glass fades over nothing.
+      if (!closing) applyWorkspaceCutout(null);
       if (lastSerialized !== 'null') {
         lastSerialized = 'null';
         postToHost({ type: 'modal', rect: null });
@@ -245,7 +256,7 @@ export function installEmbedNavigation(current: () => EmbedPage, go: (page: Embe
         resizeObs.observe(el);
       }
     }
-    const r = el.getBoundingClientRect();
+    const r = layoutRect(el);
     const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 18;
     const payload = { x: Math.round(r.left * 10) / 10, y: Math.round(r.top * 10) / 10, width: Math.round(r.width * 10) / 10, height: Math.round(r.height * 10) / 10, radius };
     applyWorkspaceCutout(payload);
@@ -271,6 +282,29 @@ export function installEmbedNavigation(current: () => EmbedPage, go: (page: Embe
     ? new MutationObserver(() => requestAnimationFrame(syncModalRect))
     : null;
   mutationObs?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+
+  // React removes a dialog in one frame (save, cancel, ✕, backdrop all just unmount it). Embedded, the removed
+  // layer is put back, inert, for its exit animation (embed.css: .modal-layer.is-closing) and removed after —
+  // so the card shrinks and fades together with Argon's glass instead of its content vanishing first.
+  const exitObs = typeof MutationObserver !== 'undefined'
+    ? new MutationObserver((records) => {
+      for (const record of records) {
+        if (!(record.target instanceof HTMLElement) || !record.target.isConnected) continue;
+        for (const node of record.removedNodes) {
+          if (!(node instanceof HTMLElement) || !node.matches('.modal-layer') || node.classList.contains('is-closing')) continue;
+          node.classList.add('is-closing');
+          node.setAttribute('inert', '');
+          node.setAttribute('aria-hidden', 'true');
+          record.target.appendChild(node);
+          const remove = () => node.remove();
+          node.addEventListener('animationend', (event) => { if (event.target === node.querySelector('.drawer')) remove(); });
+          window.setTimeout(remove, 320);
+        }
+      }
+      requestAnimationFrame(syncModalRect);
+    })
+    : null;
+  exitObs?.observe(document.body, { childList: true, subtree: true });
   window.addEventListener('resize', syncModalRect);
   window.addEventListener('scroll', onScroll, { passive: true });
   syncModalRect();
@@ -280,6 +314,7 @@ export function installEmbedNavigation(current: () => EmbedPage, go: (page: Embe
     document.removeEventListener('mousedown', onPointerDown, true);
     document.removeEventListener('keydown', onKeyDown, true);
     mutationObs?.disconnect();
+    exitObs?.disconnect();
     resizeObs?.disconnect();
     window.removeEventListener('resize', syncModalRect);
     window.removeEventListener('scroll', onScroll);

@@ -4130,7 +4130,7 @@ function CompanyForm({
     setIndustryChangedNotice(shouldNotify);
   }, [industry]);
   return (
-    <Modal title={initial ? t.edit : t.addCompany} close={close}>
+    <Modal title={initial ? (t.language === "言語" ? "企業を編集" : t.language === "Language" ? "Edit company" : "编辑企业") : t.addCompany} close={close}>
       <form className="form-grid" onSubmit={save}>
         <label>
           <span>{t.company}</span>
@@ -4215,11 +4215,11 @@ function CompanyForm({
           <span>{t.nextSchedule}</span>
           {nextEvent ? <div className="company-next-editor-card"><div><strong>{whenForLocale(nextEvent.startsAt, t)}</strong><small>{nextEvent.type === "general" ? (nextEvent.title || t.general) : t[nextEvent.type] || nextEvent.title || t.general}</small></div><button type="button" onClick={() => openNextEvent(nextEvent)}>{t.editSchedule}</button></div> : <button type="button" className="company-next-add" onClick={() => openNextEvent()}><Plus />{t.addSchedule}</button>}
         </div>}
-        <label>
+        <label className="wide">
           <span>{t.url}</span>
           <input name="url" type="url" defaultValue={initial?.careersUrl} />
         </label>
-        <label>
+        <label className="wide">
           <span>{t.displayColor}</span>
           <input name="color" type="hidden" value={color} readOnly />
           <div className="color-swatches" role="radiogroup" aria-label={t.language === "言語" ? "表示色" : "Display color"}>

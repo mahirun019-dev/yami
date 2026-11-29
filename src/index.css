@@ -1138,6 +1138,7 @@ textarea:focus-visible {
 }
 .form-grid label {
   display: grid;
+  align-content: start;
   gap: 6px;
   color: #6c798c;
   font-size: calc(11px * var(--reading-scale, 1));

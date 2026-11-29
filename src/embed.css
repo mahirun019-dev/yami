@@ -916,7 +916,7 @@ html[data-embed="argon"] .career-app > .workspace {
   transition: opacity 180ms ease;
 }
 
-html[data-embed="argon"] .career-app:has(> .modal-layer) > .workspace,
+html[data-embed="argon"] .career-app:has(> .modal-layer:not(.is-closing)) > .workspace,
 html[data-embed="argon"]:has(> body > .backup-restore-layer, > body > .watch-disconnect-layer, > body > .template-delete-layer) .career-app > .workspace {
   opacity: 0.62;
 }
@@ -1002,7 +1002,7 @@ html[data-embed="argon"][data-argon-native-modal="true"] .company-filter-sheet {
   backdrop-filter: none !important;
   border-color: transparent !important;
   box-shadow: none !important;
-  animation: yami-embed-fade-in 150ms ease-out both;
+  animation: embed-native-card-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1377,4 +1377,81 @@ html[data-embed="argon"][data-theme] .career-app .empty-small {
 html[data-embed="argon"][data-theme] .settings-page-scope .desktop-settings-content > .settings-section .settings-danger {
   background: var(--bg-surface) !important;
   border-color: var(--border-card) !important;
+}
+
+/* ---- Dialog open / close, in step with Argon's glass ---------------------
+ * With data-argon-native-modal the card's glass is Argon's (YamiModalGlassBacking); it scales 0.965 → 1 and fades
+ * over the same 220 ms curve on open and 170 ms ease-in on close, so glass and content move as one card.
+ * Closing: embed.ts keeps a removed .modal-layer around with .is-closing for this exit. */
+@keyframes embed-native-card-in {
+  from { opacity: 0; transform: scale(0.965); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes embed-native-card-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.965); }
+}
+
+html[data-embed="argon"] .modal-layer.is-closing {
+  pointer-events: none;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer.is-closing .drawer {
+  animation: embed-native-card-out 170ms cubic-bezier(0.4, 0, 1, 1) both !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-embed="argon"][data-argon-native-modal="true"] .modal-layer .drawer {
+    animation: yami-embed-fade-in 120ms ease-out both;
+  }
+  html[data-embed="argon"][data-theme] .modal-layer.is-closing .drawer {
+    animation: yami-embed-fade-out 120ms ease-out both !important;
+  }
+}
+
+/* ---- Dialog forms ------------------------------------------------------- */
+
+/* A field whose neighbour in the row is taller (業界 + its own input) keeps its label right above its control. */
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > label,
+html[data-embed="argon"][data-theme] .modal-layer .form-grid > div {
+  align-content: start;
+  align-self: start;
+}
+
+/* Argon-sized controls (its text fields and pickers are 28–34 pt). The web version forces 16 px fields below
+ * 1024 px wide so iOS Safari doesn't zoom into them; Argon's content area is usually narrower than that, but it's
+ * a Mac window, so dialog fields keep 13 px like the rest of the card. */
+html[data-embed="argon"][data-theme] .modal-layer .form-grid input:not([type="hidden"]),
+html[data-embed="argon"][data-theme] .modal-layer .form-grid select,
+html[data-embed="argon"][data-theme] .modal-layer .form-grid textarea {
+  font-size: calc(13px * var(--reading-scale, 1)) !important;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .form-grid input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+html[data-embed="argon"][data-theme] .modal-layer .form-grid select {
+  height: calc(34px * var(--reading-scale, 1)) !important;
+  min-height: calc(34px * var(--reading-scale, 1)) !important;
+  padding-block: 0 !important;
+  line-height: 1.2;
+}
+
+/* A choice with its own free-text input (業界・職種 「その他」) reads as one control. */
+html[data-embed="argon"][data-theme] .modal-layer .form-grid label:has(> select + input:not([type="hidden"])) > select {
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+}
+
+html[data-embed="argon"][data-theme] .modal-layer .form-grid label > select + input:not([type="hidden"]) {
+  margin-top: -6px;
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
+}
+
+/* Notes: room for a few paragraphs, growing with the text where WebKit supports it. */
+html[data-embed="argon"][data-theme] .modal-layer .form-grid textarea {
+  min-height: calc(96px * var(--reading-scale, 1)) !important;
+  max-height: 40dvh;
+  field-sizing: content;
+  line-height: 1.5;
 }
