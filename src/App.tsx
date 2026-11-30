@@ -4868,8 +4868,8 @@ function BackupControls({ data, theme, locale, json }: any) {
   const [lastExport, setLastExport] = useState<number>(() => Number(localStorage.getItem("careerflow-last-export") || 0));
   const snapshot = (): BackupSnapshot => makeBackupSnapshot(data, theme, locale);
   const labels = locale === "ja"
-    ? { title: "バックアップ", export: "バックアップを書き出す", exportDescription: "現在の Yami データをバックアップファイルとして保存します。", download: "ブラウザの既定のダウンロード先に保存されます。", restore: "バックアップを復元", restoreDescription: "以前に書き出したバックアップファイルからデータを復元します。", choose: "バックアップファイルを選択", fileHint: "システムの「ファイル」から .json バックアップファイルを選択できます。", restoreWarning: "復元すると、現在のデータはバックアップの内容に置き換えられます。", notes: "バックアップについて", contents: "企業、日程、資料、面接記録、準備タスク、アプリ設定が含まれます。", device: "バックアップファイルはこのデバイスにのみ保存されます。", format: "ファイル形式：JSON", last: "前回の書き出し", noExport: "まだありません", generated: "バックアップファイルを生成しました", shared: "ファイルに保存を選択してください", failed: "書き出しに失敗しました", transfer: "アカウント移行データを書き出す", transferHint: "添付ファイルと保存済みバックアップを含む移行用 JSON を作成します。", transferDone: "アカウント移行ファイルを保存しました。", transferFailed: "移行ファイルを作成できませんでした。添付ファイルの状態をご確認ください。" }
-    : { title: "备份", export: "导出备份", exportDescription: "将当前 Yami 数据保存为备份文件。", download: "文件将保存到浏览器的默认下载位置。", restore: "恢复备份", restoreDescription: "从此前导出的备份文件恢复数据。", choose: "选择备份文件", fileHint: "可以从系统“文件”App 中选择 .json 备份文件。", restoreWarning: "恢复后，当前数据将被备份内容替换。", notes: "备份说明", contents: "包含企业、日程、资料、面试记录、准备任务和应用设置。", device: "备份文件仅保存在此设备中。", format: "文件格式：JSON", last: "上次导出", noExport: "尚未导出", generated: "备份文件已生成", shared: "请在分享菜单中选择保存文件", failed: "导出失败", transfer: "导出账户迁移包", transferHint: "创建包含附件和已保存备份的迁移 JSON 文件。", transferDone: "账户迁移包已保存。", transferFailed: "无法创建迁移包，请检查附件数据是否完整。" };
+    ? { title: "バックアップ", export: "バックアップを書き出す", restore: "バックアップを復元", choose: "バックアップファイルを選択", last: "前回の書き出し", noExport: "まだありません", generated: "バックアップファイルを生成しました", shared: "ファイルに保存を選択してください", failed: "書き出しに失敗しました", transfer: "アカウント移行データを書き出す", transferDone: "アカウント移行ファイルを保存しました。", transferFailed: "移行ファイルを作成できませんでした。添付ファイルの状態をご確認ください。" }
+    : { title: "备份", export: "导出备份", restore: "恢复备份", choose: "选择备份文件", last: "上次导出", noExport: "尚未导出", generated: "备份文件已生成", shared: "请在分享菜单中选择保存文件", failed: "导出失败", transfer: "导出账户迁移包", transferDone: "账户迁移包已保存。", transferFailed: "无法创建迁移包，请检查附件数据是否完整。" };
   const exportBackup = async () => {
     const now = new Date();
     const pad = (value: number) => String(value).padStart(2, "0");
@@ -4916,9 +4916,8 @@ function BackupControls({ data, theme, locale, json }: any) {
   const formattedLastExport = lastExport ? new Intl.DateTimeFormat(locale === "ja" ? "ja-JP" : "zh-CN", { year: "numeric", month: "numeric", day: "numeric" }).format(lastExport) : "";
   return <div className="backup-management">
     <h4>{labels.title}</h4>
-    <section className="backup-action-block"><div><h5>{labels.export}</h5><p>{labels.exportDescription}</p></div><button type="button" className="primary" onClick={() => void exportBackup()}>{labels.export}</button><small>{labels.download}</small>{!ACCOUNT_MODE&&<><div className="backup-transfer-row"><div><strong>{labels.transfer}</strong><small>{labels.transferHint}</small></div><button type="button" onClick={() => void exportTransfer()}>{labels.transfer}</button></div></>}<small className="backup-export-status">{labels.last}: {formattedLastExport || labels.noExport}</small>{message && <p className="backup-feedback" role="status">{message}</p>}</section>
-    <section className="backup-action-block backup-restore-block"><div><h5>{labels.restore}</h5><p>{labels.restoreDescription}</p></div><button type="button" onClick={() => json.current?.click()}>{labels.choose}</button><small className="backup-file-hint">{labels.fileHint}</small><small className="backup-restore-warning">{labels.restoreWarning}</small></section>
-    <section className="backup-notes"><strong>{labels.notes}</strong><span>{labels.contents}</span><span>{labels.device}</span><span>{labels.format}</span></section>
+    <section className="backup-action-block"><div><h5>{labels.export}</h5></div><button type="button" className="primary" onClick={() => void exportBackup()}>{labels.export}</button>{!ACCOUNT_MODE&&<><div className="backup-transfer-row"><div><strong>{labels.transfer}</strong></div><button type="button" onClick={() => void exportTransfer()}>{labels.transfer}</button></div></>}<small className="backup-export-status">{labels.last}: {formattedLastExport || labels.noExport}</small>{message && <p className="backup-feedback" role="status">{message}</p>}</section>
+    <section className="backup-action-block backup-restore-block"><div><h5>{labels.restore}</h5></div><button type="button" onClick={() => json.current?.click()}>{labels.choose}</button></section>
   </div>;
 }
 const templateCategoryKeys: Array<[TemplateCategory, string]> = [
@@ -4942,8 +4941,8 @@ function TemplateManager({ t, data, setData, onEditingChange }: any) {
   const prevPageRef = useRef<"list" | "new" | "edit">(page);
   const ja = t.language === "言語";
   const copy = ja
-    ? { saved: "保存済みテンプレート", empty: "保存されたテンプレートはありません。", emptyHint: "よく使う文章を保存して、ES や面接準備で再利用できます。", create: "テンプレートを作成", back: "テンプレート一覧に戻る", newTitle: "新規テンプレート", editTitle: "テンプレートを編集", cancel: "キャンセル", characters: (count: number) => `${count}文字`, deleteTitle: "このテンプレートを削除しますか？", deleteBody: "削除すると元に戻せません。", delete: "削除", previewEmpty: "本文はまだありません" }
-    : { saved: "已保存的模板", empty: "还没有保存的模板。", emptyHint: "保存常用文本，之后可在 ES 和面试准备中重复使用。", create: "创建模板", back: "返回模板列表", newTitle: "新建模板", editTitle: "编辑模板", cancel: "取消", characters: (count: number) => `${count}字`, deleteTitle: "要删除这个模板吗？", deleteBody: "删除后无法恢复。", delete: "删除", previewEmpty: "暂无正文" };
+    ? { saved: "保存済みテンプレート", empty: "保存されたテンプレートはありません。", create: "テンプレートを作成", back: "テンプレート一覧に戻る", newTitle: "新規テンプレート", editTitle: "テンプレートを編集", cancel: "キャンセル", characters: (count: number) => `${count}文字`, deleteTitle: "このテンプレートを削除しますか？", deleteBody: "削除すると元に戻せません。", delete: "削除", previewEmpty: "本文はまだありません" }
+    : { saved: "已保存的模板", empty: "还没有保存的模板。", create: "创建模板", back: "返回模板列表", newTitle: "新建模板", editTitle: "编辑模板", cancel: "取消", characters: (count: number) => `${count}字`, deleteTitle: "要删除这个模板吗？", deleteBody: "删除后无法恢复。", delete: "删除", previewEmpty: "暂无正文" };
   useEffect(() => {
     onEditingChange?.(page !== "list");
     return () => onEditingChange?.(false);
@@ -5038,7 +5037,7 @@ function TemplateManager({ t, data, setData, onEditingChange }: any) {
     <header className="template-manager-heading"><h4>{copy.saved}</h4>{data.templates.length > 0 && <button type="button" className="settings-secondary-button" onClick={beginNew}><Plus aria-hidden="true" />{t.templateNew}</button>}</header>
     {data.templates.length ? <div className="template-saved-list">{data.templates.map((template: CareerTemplate) => <button type="button" className="template-saved-item" key={template.id} onClick={() => beginEdit(template)}>
       <span className="template-saved-category">{categoryName(template.category)}</span><strong>{template.title}</strong><span className="template-saved-preview">{template.content.trim() || copy.previewEmpty}</span><small>{Array.from(template.content).length}{ja ? "文字" : "字"}</small>
-    </button>)}</div> : <div className="template-empty-state"><p>{copy.empty}</p><span>{copy.emptyHint}</span><button type="button" className="settings-secondary-button" onClick={beginNew}><Plus aria-hidden="true" />{copy.create}</button></div>}
+    </button>)}</div> : <div className="template-empty-state"><p>{copy.empty}</p><button type="button" className="settings-secondary-button" onClick={beginNew}><Plus aria-hidden="true" />{copy.create}</button></div>}
   </>;
   const renderEditor = (editorPage: "new" | "edit") => <>
     <button type="button" className="template-back-button" onClick={isArgonEmbed ? triggerPop : closeEditor}><ArrowLeft aria-hidden="true" />{copy.back}</button>
@@ -5094,8 +5093,8 @@ function JobHuntSettings({ t, data, updatePreferences }: any) {
   const update = (patch: Partial<AppPreferences["jobHunt"]>) => updatePreferences((current: AppPreferences) => ({ ...current, jobHunt: { ...current.jobHunt, ...patch } }));
   const interestLabel = t.language === "言語" ? "志望度" : "志望度";
   return <section className="settings-section settings-form-section"><h3>{t.jobSettings}</h3>
-    <label className="settings-field"><span>{t.homeRegion}</span><select value={settings.homeRegion} onChange={(event) => { update({ homeRegion: event.target.value }); localStorage.setItem("careerflow-home-region", event.target.value); }}><option value="">{t.notSet}</option>{prefectures.map((region) => <option key={region} value={region}>{region}</option>)}</select><small>{t.homeRegionHint}</small></label>
-    <fieldset className="settings-default-company-values"><legend>{t.companyDefaultsTitle}</legend><p>{t.companyDefaultsHint}</p>
+    <label className="settings-field"><span>{t.homeRegion}</span><select value={settings.homeRegion} onChange={(event) => { update({ homeRegion: event.target.value }); localStorage.setItem("careerflow-home-region", event.target.value); }}><option value="">{t.notSet}</option>{prefectures.map((region) => <option key={region} value={region}>{region}</option>)}</select></label>
+    <fieldset className="settings-default-company-values"><legend>{t.companyDefaultsTitle}</legend>
       <label className="settings-field"><span>{t.defaultStage}</span><select value={settings.defaultCompanyStage} onChange={(event) => update({ defaultCompanyStage: event.target.value as Stage })}>{stages.map((stage) => <option key={stage} value={stage}>{t[stage]}</option>)}</select></label>
       <div className="settings-field settings-interest-field"><span id="default-interest-label">{t.defaultInterest}</span><div className="settings-star-rating" role="radiogroup" aria-labelledby="default-interest-label" onPointerLeave={() => setPreviewInterestLevel(null)}>{[1, 2, 3, 4, 5].map((value) => <button key={value} type="button" role="radio" aria-checked={settings.defaultInterestLevel === value} aria-label={`${interestLabel} ${value} / 5`} tabIndex={settings.defaultInterestLevel === value ? 0 : -1} onPointerEnter={(event) => { if (event.pointerType === "mouse") setPreviewInterestLevel(value); }} onClick={() => { update({ defaultInterestLevel: value }); setPreviewInterestLevel(null); }} onKeyDown={(event) => {
         const direction = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 0;
@@ -5138,8 +5137,8 @@ function GeneralSettings({ t, data, updatePreferences, locale, theme, setTheme, 
   };
   const update = (patch: Partial<AppPreferences["general"]>) => updatePreferences((current: AppPreferences) => ({ ...current, general: { ...current.general, ...patch } }));
   const copy = ja
-    ? { title: "一般", basics: "基本動作", display: "表示", theme: "テーマ", themeHint: "Yami の表示テーマを選択します。", embedThemeHint: "Argon 内で表示している間は、Argon の外観設定に従います。", systemFollow: "システム設定に従う", systemFollowOnHint: "端末の外観設定に合わせてテーマを自動で切り替えます。", systemFollowOffHint: "ライトまたはダークを手動で選択できます。", fontSize: "文字サイズ", fontSizeHint: "読みやすい文字の大きさを選択します。", fontSizeMinimum: "最小", fontSizeSmall: "小さめ", fontSizeNormal: "標準", fontSizeLarge: "大きめ", fontSizeMaximum: "最大", language: "言語", languageLabel: "表示言語", week: "週の開始曜日", weekHint: "カレンダーの表示開始曜日を選択します。", sunday: "日曜日", monday: "月曜日", japanese: "日本語", chinese: "简体中文", launch: "起動時に表示するページ", launchHint: "Yamiを開いたときに最初に表示するページ", external: "外部リンクの開き方", externalHint: "企業サイトや採用ページなどの外部リンク", home: "ホーム", last: "前回開いていたページ", companies: "企業", notifications: "通知", schedule: "日程", materials: "ES・面接" }
-    : { title: "常规", basics: "基本操作", display: "显示", theme: "主题", themeHint: "选择 Yami 的显示主题。", embedThemeHint: "在 Argon 中显示时，主题跟随 Argon 的外观设置。", systemFollow: "跟随系统设置", systemFollowOnHint: "根据设备的外观设置自动切换主题。", systemFollowOffHint: "可以手动选择浅色或深色主题。", fontSize: "文字大小", fontSizeHint: "选择适合阅读的文字大小。", fontSizeMinimum: "最小", fontSizeSmall: "较小", fontSizeNormal: "标准", fontSizeLarge: "较大", fontSizeMaximum: "最大", language: "语言", languageLabel: "显示语言", week: "每周起始日", weekHint: "选择日历每周的起始日。", sunday: "星期日", monday: "星期一", japanese: "日本語", chinese: "简体中文", launch: "启动时显示的页面", launchHint: "打开 Yami 时首先显示的页面", external: "外部链接的打开方式", externalHint: "企业官网、招聘页面等外部链接", home: "主页", last: "上次打开的页面", companies: "企业", notifications: "通知", schedule: "日程", materials: "ES・面试" };
+    ? { title: "一般", basics: "基本動作", display: "表示", theme: "テーマ", embedThemeHint: "Argon 内で表示している間は、Argon の外観設定に従います。", systemFollow: "システム設定に従う", fontSize: "文字サイズ", fontSizeMinimum: "最小", fontSizeSmall: "小さめ", fontSizeNormal: "標準", fontSizeLarge: "大きめ", fontSizeMaximum: "最大", language: "言語", languageLabel: "表示言語", week: "週の開始曜日", sunday: "日曜日", monday: "月曜日", japanese: "日本語", chinese: "简体中文", launch: "起動時に表示するページ", external: "外部リンクの開き方", home: "ホーム", last: "前回開いていたページ", companies: "企業", notifications: "通知", schedule: "日程", materials: "ES・面接" }
+    : { title: "常规", basics: "基本操作", display: "显示", theme: "主题", embedThemeHint: "在 Argon 中显示时，主题跟随 Argon 的外观设置。", systemFollow: "跟随系统设置", fontSize: "文字大小", fontSizeMinimum: "最小", fontSizeSmall: "较小", fontSizeNormal: "标准", fontSizeLarge: "较大", fontSizeMaximum: "最大", language: "语言", languageLabel: "显示语言", week: "每周起始日", sunday: "星期日", monday: "星期一", japanese: "日本語", chinese: "简体中文", launch: "启动时显示的页面", external: "外部链接的打开方式", home: "主页", last: "上次打开的页面", companies: "企业", notifications: "通知", schedule: "日程", materials: "ES・面试" };
   const destinations: Array<[LaunchPage, string]> = [["home", copy.home], ["last", copy.last], ["companies", copy.companies], ["notifications", copy.notifications], ["schedule", copy.schedule], ["materials", copy.materials]];
   const fontSizeOptions = [
     { value: "xs", label: copy.fontSizeMinimum },
@@ -5164,7 +5163,7 @@ function GeneralSettings({ t, data, updatePreferences, locale, theme, setTheme, 
     {mobile ? <h2>{copy.title}</h2> : <h3>{copy.title}</h3>}
     <section className="settings-general-group"><h4>{copy.display}</h4>
       {isArgonEmbed ? <div className="settings-general-control settings-theme-control"><div><strong>{copy.theme}</strong><p>{copy.embedThemeHint}</p></div></div> :
-      <div className="settings-general-control settings-theme-control"><div><strong>{copy.theme}</strong><p>{copy.themeHint}</p></div>
+      <div className="settings-general-control settings-theme-control"><div><strong>{copy.theme}</strong></div>
         <div className="settings-theme-content">
           <div className={`settings-theme-options${theme === "system" ? " is-system" : ""}`} role="radiogroup" aria-label={copy.theme}>
             {(["light", "dark"] as const).map((value) => {
@@ -5178,12 +5177,12 @@ function GeneralSettings({ t, data, updatePreferences, locale, theme, setTheme, 
             })}
           </div>
           <label className="settings-system-follow">
-            <span className="settings-system-follow-copy"><strong>{copy.systemFollow}</strong><small>{theme === "system" ? copy.systemFollowOnHint : copy.systemFollowOffHint}</small></span>
+            <span className="settings-system-follow-copy"><strong>{copy.systemFollow}</strong></span>
             <span className="settings-system-switch"><input type="checkbox" role="switch" aria-label={copy.systemFollow} checked={theme === "system"} onChange={(event) => setTheme(event.target.checked ? "system" : manualTheme)} /><span className="settings-system-switch-track" aria-hidden="true" /></span>
           </label>
         </div>
       </div>}
-      <div className="settings-general-control settings-font-size-control"><div><strong>{copy.fontSize}</strong><p>{copy.fontSizeHint}</p></div>
+      <div className="settings-general-control settings-font-size-control"><div><strong>{copy.fontSize}</strong></div>
         <div className="settings-font-size-content">
           <div className="settings-font-size-slider-row"><span className="settings-font-size-a settings-font-size-a-small" aria-hidden="true">Aa</span><div className="settings-font-size-track" role="slider" tabIndex={0} aria-label={copy.fontSize} aria-valuemin={0} aria-valuemax={fontSizeOptions.length - 1} aria-valuenow={fontSizeIndex} aria-valuetext={fontSizeOptions[fontSizeIndex].label} onKeyDown={(event) => {
             let nextIndex = fontSizeIndex;
@@ -5216,9 +5215,9 @@ function GeneralSettings({ t, data, updatePreferences, locale, theme, setTheme, 
       </div>
     </section>
     <section className="settings-general-group"><h4>{copy.basics}</h4>
-      <label className="settings-field"><span>{copy.launch}</span><small>{copy.launchHint}</small><select value={settings.launchPage} onChange={(event) => update({ launchPage: event.target.value as LaunchPage })}>{destinations.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <label className="settings-field"><span>{copy.external}</span><small>{copy.externalHint}</small><select value={settings.externalLinks} onChange={(event) => update({ externalLinks: event.target.value as AppPreferences["general"]["externalLinks"] })}><option value="new-tab">{ja ? "新しいタブで開く" : "在新标签页打开"}</option><option value="same-tab">{ja ? "現在のタブで開く" : "在当前标签页打开"}</option></select></label>
-      <label className="settings-field"><span>{copy.week}</span><small>{copy.weekHint}</small><select value={settings.weekStartsOn} onChange={(event) => update({ weekStartsOn: Number(event.target.value) as 0 | 1 })}><option value={0}>{copy.sunday}</option><option value={1}>{copy.monday}</option></select></label>
+      <label className="settings-field"><span>{copy.launch}</span><select value={settings.launchPage} onChange={(event) => update({ launchPage: event.target.value as LaunchPage })}>{destinations.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label className="settings-field"><span>{copy.external}</span><select value={settings.externalLinks} onChange={(event) => update({ externalLinks: event.target.value as AppPreferences["general"]["externalLinks"] })}><option value="new-tab">{ja ? "新しいタブで開く" : "在新标签页打开"}</option><option value="same-tab">{ja ? "現在のタブで開く" : "在当前标签页打开"}</option></select></label>
+      <label className="settings-field"><span>{copy.week}</span><select value={settings.weekStartsOn} onChange={(event) => update({ weekStartsOn: Number(event.target.value) as 0 | 1 })}><option value={0}>{copy.sunday}</option><option value={1}>{copy.monday}</option></select></label>
     </section>
   </section>;
 }
@@ -5241,7 +5240,7 @@ function CustomizeSettings({ t, data, updatePreferences }: any) {
   </section>;
 }
 function CalendarSettings({ t, exportCalendar }: any) {
-  return <section className="settings-section settings-form-section"><h3>{t.calendarIntegration}</h3><p className="settings-muted calendar-description">{t.calendarDescription}</p><button type="button" className="primary settings-wide-action" onClick={() => exportCalendar()}><CalendarDays />{t.calendarExportFuture}</button><div className="calendar-help"><h4>{t.calendarHowTo}</h4>{([[t.calendarIphoneTitle, t.calendarIphone], [t.calendarMacTitle, t.calendarMac], [t.calendarGoogleTitle, t.calendarGoogle]] as Array<[string, string]>).map(([title, steps]) => <section key={title}><strong>{title}</strong><p>{steps}</p></section>)}<p className="calendar-important">{t.calendarNoSync}</p></div></section>;
+  return <section className="settings-section settings-form-section"><h3>{t.calendarIntegration}</h3><button type="button" className="primary settings-wide-action" onClick={() => exportCalendar()}><CalendarDays />{t.calendarExportFuture}</button></section>;
 }
 function BackupRestoreDialog({ locale, busy, onCancel, onConfirm }: { locale: Locale; busy: boolean; onCancel: () => void; onConfirm: () => void }) {
   const cancelButton = useRef<HTMLButtonElement>(null);

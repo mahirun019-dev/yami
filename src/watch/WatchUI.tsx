@@ -166,8 +166,8 @@ export function WatchConnectionSettings({ locale }: { locale: Locale }) {
   const retrievalFailureCount = enabledTargets.filter((target) => ['extraction_failed', 'unreachable', 'auth_required'].includes(target.health_status || '')).length;
   const uncheckedCount = enabledTargets.filter((target) => !target.health_status && target.status !== 'error').length;
   const copy = locale === 'ja'
-    ? { status: '接続状態', connected: '接続済み', purpose: '企業ページの更新を確認するための接続です。', manage: '監視する企業は各企業の設定から管理できます。', monitored: '監視中の企業', unavailable: '監視サービスはまだ設定されていません。', title: '企業ウォッチとの接続を解除しますか？', description: '接続を解除すると、企業ページの監視機能を利用できなくなります。', cancel: 'キャンセル', disconnect: '接続を解除', healthTitle: '監視先の状態', sourceCount: '監視先', runCheck: '監視先を一括チェック', healthy: '正常', needsReview: '要確認', retrievalFailure: '取得失敗', unchecked: '未確認', noIssues: '確認が必要な監視先はありません。', open: '監視先を開く', editUrl: 'URLを編集', recheck: '再確認', url: '監視先 URL', saveUrl: 'URLを確認して保存', confirmSave: '内容を確認して保存', cancelEdit: '編集を閉じる', detected: '検出された企業名', checked: '最終確認', preflightTitle: '保存前に監視先を確認してください。', checkQueued: '監視先の確認を開始しました。', preflightRequired: '監視先の確認が必要です。' }
-    : { status: '连接状态', connected: '已连接', purpose: '此连接用于确认企业页面的更新。', manage: '可在各企业的设置中管理监视对象。', monitored: '监视中的企业', unavailable: '监控服务尚未配置。', title: '要断开企业监控连接吗？', description: '断开后将无法使用企业页面监视功能。', cancel: '取消', disconnect: '断开连接', healthTitle: '监控来源状态', sourceCount: '监控来源', runCheck: '批量检查监控来源', healthy: '正常', needsReview: '需确认', retrievalFailure: '获取失败', unchecked: '未检查', noIssues: '没有需要确认的监控来源。', open: '打开监控来源', editUrl: '编辑网址', recheck: '重新检查', url: '监控网址', saveUrl: '检查网址并保存', confirmSave: '确认内容并保存', cancelEdit: '关闭编辑', detected: '检测到的企业名称', checked: '最后检查', preflightTitle: '保存前请确认监控来源。', checkQueued: '已开始检查监控来源。', preflightRequired: '需要确认监控来源。' };
+    ? { status: '接続状態', connected: '接続済み', monitored: '監視中の企業', unavailable: '監視サービスはまだ設定されていません。', title: '企業ウォッチとの接続を解除しますか？', description: '接続を解除すると、企業ページの監視機能を利用できなくなります。', cancel: 'キャンセル', disconnect: '接続を解除', healthTitle: '監視先の状態', sourceCount: '監視先', runCheck: '監視先を一括チェック', healthy: '正常', needsReview: '要確認', retrievalFailure: '取得失敗', unchecked: '未確認', noIssues: '確認が必要な監視先はありません。', open: '監視先を開く', editUrl: 'URLを編集', recheck: '再確認', url: '監視先 URL', saveUrl: 'URLを確認して保存', confirmSave: '内容を確認して保存', cancelEdit: '編集を閉じる', detected: '検出された企業名', checked: '最終確認', preflightTitle: '保存前に監視先を確認してください。', checkQueued: '監視先の確認を開始しました。', preflightRequired: '監視先の確認が必要です。' }
+    : { status: '连接状态', connected: '已连接', monitored: '监视中的企业', unavailable: '监控服务尚未配置。', title: '要断开企业监控连接吗？', description: '断开后将无法使用企业页面监视功能。', cancel: '取消', disconnect: '断开连接', healthTitle: '监控来源状态', sourceCount: '监控来源', runCheck: '批量检查监控来源', healthy: '正常', needsReview: '需确认', retrievalFailure: '获取失败', unchecked: '未检查', noIssues: '没有需要确认的监控来源。', open: '打开监控来源', editUrl: '编辑网址', recheck: '重新检查', url: '监控网址', saveUrl: '检查网址并保存', confirmSave: '确认内容并保存', cancelEdit: '关闭编辑', detected: '检测到的企业名称', checked: '最后检查', preflightTitle: '保存前请确认监控来源。', checkQueued: '已开始检查监控来源。', preflightRequired: '需要确认监控来源。' };
   const closeEditor = () => { setEditingTargetId(null); setHealthPrompt(null); setEditError(''); };
   const editTarget = (target: import('./types').WatchTarget) => { setEditingTargetId(target.id); setEditingUrl(target.url); setHealthPrompt(null); setEditError(''); };
   const saveTargetUrl = async (confirmUnverified = false) => {
@@ -206,7 +206,6 @@ export function WatchConnectionSettings({ locale }: { locale: Locale }) {
   if(ACCOUNT_MODE)return <AccountWatchPanel locale={locale}/>;
   return <section className="watch-connection-settings settings-wide-content">
     <h3>{text.connection}</h3>
-    <div className="watch-settings-description"><p>{copy.purpose}</p><p>{copy.manage}</p></div>
     {!watch.configured ? <p className="watch-connection-muted">{copy.unavailable}</p> : watch.authenticated ? <>
       <div className="watch-connection-status"><h4>{copy.status}</h4><p><span className="watch-connection-dot" aria-hidden="true" />{copy.connected}</p></div>
       <p className="watch-monitored-count">{copy.monitored}<strong>{enabledCompanies.size}{locale === 'ja' ? '社' : '家'}</strong></p>
@@ -234,7 +233,7 @@ export function WatchConnectionSettings({ locale }: { locale: Locale }) {
         {editError && !editingTargetId && <p className="watch-health-error" role="alert">{editError}</p>}
       </section>
       <button type="button" className="watch-disconnect-button" onClick={() => setConfirmDisconnect(true)}>{text.disconnect}</button>
-    </> : <><p className="watch-connection-muted">{text.connectFromSettings}</p><WatchLogin locale={locale} /></>}
+    </> : <WatchLogin locale={locale} />}
     {confirmDisconnect && createPortal(<div className="watch-disconnect-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirmDisconnect(false); }}>
       <section className="watch-disconnect-dialog" role="alertdialog" aria-modal="true" aria-labelledby="watch-disconnect-title" aria-describedby="watch-disconnect-description">
         <h2 id="watch-disconnect-title">{copy.title}</h2><p id="watch-disconnect-description">{copy.description}</p>

@@ -21,7 +21,7 @@ export function AboutSettings({ locale, mobile = false }: { locale: string; mobi
       <div className="about-brand-intro"><YamiAboutBrand /></div>
       <nav className="about-links" aria-label={copy.title}>
         {(['history', 'privacy'] as const).map((name) => <button type="button" key={name} onClick={() => setPanel(name)}>
-          <span><strong>{copy[name]}</strong><small>{copy[`${name}Hint`]}</small></span><ChevronRight aria-hidden="true" />
+          <span><strong>{copy[name]}</strong></span><ChevronRight aria-hidden="true" />
         </button>)}
       </nav>
     </> : <div className="about-detail">

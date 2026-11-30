@@ -37,7 +37,7 @@ test('About overview exposes only history and privacy, without a primary license
   assert.doesNotMatch(overviewMarkup(), /licenses/);
   const renderedTags: string[] = [];
   visit(overview, (node) => { if (node.type === 'JSXOpeningElement') renderedTags.push(node.name.name); });
-  assert.deepEqual(renderedTags, ['div', 'YamiAboutBrand', 'nav', 'button', 'span', 'strong', 'small', 'ChevronRight']);
+  assert.deepEqual(renderedTags, ['div', 'YamiAboutBrand', 'nav', 'button', 'span', 'strong', 'ChevronRight']);
 });
 
 test('license notices remain accessible as a secondary action within privacy', () => {

@@ -12,6 +12,15 @@ const PRODUCT_UPDATE_READ_KEY = 'yami-product-update-read-ids';
 const PRODUCT_UPDATE_READ_EVENT = 'yami:product-update-read-state-change';
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [{
+  id: '2026-11-30-yami-settings-copy-cleanup',
+  date: '2026-11-30',
+  title: { ja: '設定画面の説明文をすっきり整理しました', zh: '精简了设置页的多余描述文案' },
+  summary: { ja: '設定の各項目にあった重複する補足文を省き、項目と操作が見やすくなりました。', zh: '去掉了设置各项下多余的补充说明，界面更清爽、重点更直观。' },
+  changes: {
+    ja: ['一般・就活設定・テンプレート・カレンダー書き出し・企業ウォッチ接続・バックアップ・Yamiについてから重複する説明文を削除しました', '設定機能や保存済みのデータには影響しません'],
+    zh: ['精简了常规、求职设置、模板、日历导出、企业监控连接、备份与关于页面中的多余描述文案', '不影响任何设置功能或已保存的数据'],
+  },
+}, {
   id: '2026-11-29-yami-company-form-polish',
   date: '2026-11-29',
   title: { ja: '企業と日程の追加・編集画面を見やすくしました', zh: '企业与日程的新增、编辑弹窗更易用了' },
