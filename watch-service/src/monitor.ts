@@ -318,8 +318,28 @@ function removeRepeatedMynaviCompanyCards($: CheerioAPI, companyInfo: any) {
   for (const node of explicit) $(node).remove();
 }
 
+const TRAILING_RECRUITMENT_BRACKET = /\s*[【［\[(（]\s*(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒(?:・中途)?(?:採用|募集)?|中途(?:採用)?|キャリア(?:採用)?|採用(?:情報|サイト|ページ|トップ|特設サイト)?|募集要項|リクルートサイト|recruit(?:ing|ment)?|careers?)\s*[】］\])）]\s*$/i;
+const TRAILING_RECRUITMENT_PHRASE = /(?:[\s・/／\-–—]+|の)?(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒(?:・中途)?(?:採用(?:サイト|情報|ページ|トップ|特設サイト)?|募集)?|中途採用(?:サイト|情報|ページ|トップ)?|キャリア採用(?:サイト|情報|ページ|トップ)?|採用(?:情報(?:サイト)?|サイト|ページ|トップ|特設サイト)|募集要項|リクルートサイト)\s*$/i;
+const TRAILING_SEPARATED_RECRUITMENT_WORD = /(?:[\s・/／\-–—]+|の)(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:採用|recruit(?:ing|ment)?(?:\s+site)?|careers?(?:\s+site)?|new\s+grad(?:uate)?s?(?:\s+recruit(?:ing|ment)?)?)\s*$/i;
+const LEADING_RECRUITMENT_YEAR = /^(?:\d{4}年度?|\d{2,4}卒)\s+/;
+
+function stripRecruitmentAffixes(value: string): string {
+  let current = normalizeLine(value);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = current
+      .replace(TRAILING_RECRUITMENT_BRACKET, '')
+      .replace(TRAILING_RECRUITMENT_PHRASE, '')
+      .replace(TRAILING_SEPARATED_RECRUITMENT_WORD, '')
+      .replace(LEADING_RECRUITMENT_YEAR, '')
+      .trim();
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 export function companyIdentityKey(value: string): string {
-  return normalizeLine(value).normalize('NFKC').toLocaleLowerCase('ja-JP')
+  return stripRecruitmentAffixes(value).normalize('NFKC').toLocaleLowerCase('ja-JP')
     .replace(/[【［\[(（][^】］\])）]*(?:グループ|グループ会社)[^】］\])）]*[】］\])）]/g, '')
     .replace(/[（(][a-z]{2,8}[)）]$/i, '')
     .replace(/株式会社|有限会社|合同会社|合名会社|合資会社|\(株\)|\(有\)|\(同\)|\(名\)|\(資\)/g, '')
@@ -337,16 +357,13 @@ export function matchesCompanyIdentity(expected: string, actual: string): boolea
 type IdentityCandidate = { value: string; source: string; explicit: boolean };
 
 function cleanIdentityCandidate(value: string): string {
-  return normalizeLine(value)
-    .replace(/\s*(?:\||｜|・| - | – | — ).*$/, '')
-    .replace(/(?:の)?(?:新卒採用|新卒募集|採用情報|採用サイト|募集要項|リクルートサイト|RECRUIT(?:MENT)?|CAREERS?)\s*$/i, '')
-    .replace(/^\d{4}年度?\s*/, '')
-    .trim();
+  const head = normalizeLine(value).replace(/\s*(?:\||｜|・| - | – | — ).*$/, '');
+  return stripRecruitmentAffixes(head);
 }
 
 function isGenericRecruitmentLabel(value: string): boolean {
   const normalized = normalizeLine(value).replace(/[（(]\s*(?:新卒|中途|キャリア|採用)\s*[)）]$/i, '').trim();
-  return /^(?:新卒採用|新卒募集|採用情報|募集要項|採用サイト|リクルートサイト|recruit(?:ment)?|careers?)$/i.test(normalized);
+  return /^(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒|新卒採用|新卒募集|中途採用|キャリア採用|採用|採用情報|募集要項|採用サイト|採用ページ|リクルートサイト|recruit(?:ing|ment)?|careers?)$/i.test(normalized);
 }
 
 function findIdentityCandidates($: CheerioAPI, sourceType: SourceType, inputUrl?: string): IdentityCandidate[] {

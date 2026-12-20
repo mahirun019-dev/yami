@@ -416,3 +416,44 @@ test('the same sentence with a changed number is reported', () => {
   assert.ok(change.added.some((item) => item.text.includes('260,000')));
   assert.ok(compareSnapshots(serializeSnapshot(before), analyzeMynavi({ notice: '採用情報を公開しています。2029年卒向けの募集は随時更新します。' })));
 });
+
+test('company identity matching ignores recruitment suffixes, spacing, and full-width/half-width variants without false positives', () => {
+  const positivePairs: Array<[string, string]> = [
+    ['株式会社HRビジョン', '株式会社HRビジョン 新卒'],
+    ['株式会社HRビジョン', '株式会社ＨＲビジョン　新卒'],
+    ['株式会社HRビジョン', '株式会社HRビジョン 新卒採用'],
+    ['株式会社HRビジョン', '株式会社HRビジョン 新卒採用サイト'],
+    ['株式会社HRビジョン', '株式会社HRビジョン 採用情報'],
+    ['株式会社HRビジョン', '株式会社HRビジョン 採用サイト'],
+    ['株式会社HRビジョン', '株式会社HRビジョン 2027年新卒採用'],
+    ['株式会社HRビジョン', '株式会社HRビジョン（新卒）'],
+    ['株式会社HRビジョン', 'HRビジョン株式会社 採用'],
+    ['株式会社リクルート', '株式会社リクルート 新卒採用'],
+  ];
+  for (const [expected, actual] of positivePairs) {
+    assert.equal(matchesCompanyIdentity(expected, actual), true, `${expected} should match ${actual}`);
+  }
+
+  const negativePairs: Array<[string, string]> = [
+    ['株式会社HRビジョン', '株式会社ビジョン'],
+    ['株式会社HRビジョン', '株式会社HRソリューションズ'],
+    ['株式会社HRビジョン', '株式会社HRビジョンホールディングス'],
+    ['株式会社リクルート', '株式会社リクルートスタッフィング'],
+    ['株式会社Aiming', '株式会社エイティング'],
+    ['株式会社HRビジョン', '新卒採用'],
+  ];
+  for (const [expected, actual] of negativePairs) {
+    assert.equal(matchesCompanyIdentity(expected, actual), false, `${expected} must not match ${actual}`);
+  }
+
+  const officialHtml = `<html><head><meta property="og:site_name" content="株式会社HRビジョン 新卒"><title>株式会社HRビジョン 新卒 | 募集要項</title></head><body><main><h1>新卒採用</h1><section><h2>募集要項</h2><p>2028年卒向けの新卒採用エントリーを受け付けています。説明会・選考フローの最新情報を掲載します。</p></section></main></body></html>`;
+  const matched = inspectRecruitmentContent(officialHtml, 'official', 'https://hr-vision.example.jp/recruit', '株式会社HRビジョン');
+  assert.equal(matched.identityMatched, true);
+  assert.equal(matched.detectedCompanyName, '株式会社HRビジョン');
+  assert.equal(evaluateIdentity(matched), null);
+
+  const mismatchedHtml = officialHtml.replaceAll('株式会社HRビジョン 新卒', '株式会社ビジョン 新卒');
+  const mismatched = inspectRecruitmentContent(mismatchedHtml, 'official', 'https://vision.example.jp/recruit', '株式会社HRビジョン');
+  assert.equal(mismatched.identityMatched, false);
+  assert.equal(evaluateIdentity(mismatched), 'identity_mismatch');
+});
