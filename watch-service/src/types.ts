@@ -1,7 +1,8 @@
 export type SourceType = "mynavi" | "official" | "other";
 export type WatchStatus = "active" | "checking" | "error" | "paused";
 export type SourceHealthStatus = "healthy" | "identity_mismatch" | "extraction_failed" | "unreachable" | "auth_required" | "source_changed" | "needs_review";
-export type MynaviEntryStatus = "unknown" | "unavailable" | "reservation" | "open" | "closed" | "needs_review";
+export type EntryStatus = "unknown" | "unavailable" | "reservation" | "briefing" | "open" | "closed" | "needs_review";
+export type MynaviEntryStatus = EntryStatus;
 export type EventType = "entry_open" | "mynavi_entry_open" | "briefing_open" | "internship_open" | "deadline_changed" | "selection_updated" | "job_info_updated" | "recruitment_closed" | "other_recruitment_update" | "source_health_issue" | "source_health_recovered";
 
 export interface Env {

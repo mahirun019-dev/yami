@@ -1,5 +1,5 @@
-import { classifyChange, classifyFetchFailure, compareSnapshots, detectMynaviEntryStatus, evaluateIdentity, fetchMixiRecruitmentPosts, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, isMixiRecruitmentListingUrl, normalizeUrl, parseMixiNewGraduatePosts, serializeSnapshot, sha256 } from './monitor';
-import type { MixiRecruitmentPost, RecruitmentAnalysis, SharedChangeCandidate, SnapshotChange } from './monitor';
+import { classifyChange, classifyFetchFailure, compareSnapshots, detectMynaviEntryStatus, evaluateIdentity, fetchMixiRecruitmentPosts, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectOfficialEntryStatus, inspectRecruitmentContent, isMixiRecruitmentListingUrl, normalizeUrl, parseMixiNewGraduatePosts, serializeSnapshot, sha256 } from './monitor';
+import type { MixiRecruitmentPost, MynaviEntryDetection, RecruitmentAnalysis, SharedChangeCandidate, SnapshotChange } from './monitor';
 import type { Env, EventType, MynaviEntryStatus, SourceHealthStatus, SourceType, TargetRow } from './types';
 import { CheckError, SourceTrace, checkError, runBudget } from './reliability';
 
@@ -99,6 +99,7 @@ type PendingCheck = {
   detectedCompanyName: string | null;
   snapshotUrl: string;
   snapshotSourceType: SourceType;
+  entryDetection?: MynaviEntryDetection;
 };
 
 type SourceInspection = {
@@ -308,8 +309,11 @@ async function finalizeCheck(env: Env, check: PendingCheck, sharedChanges: Set<s
   try {
     check.trace.stage = 'persistence';
     const storedStatus = check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? 'active' : 'error';
-    const stored = await env.DB.prepare("UPDATE watch_targets SET status=?,last_checked_at=?,last_success_at=?,last_http_status=?,last_hash=?,last_error=?,snapshot=?,snapshot_url=?,snapshot_source_type=?,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_until=? AND enabled=1")
-      .bind(storedStatus, check.checkedAt, check.checkedAt, check.status, check.hash, check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? null : check.healthDetail, check.snapshot, check.snapshotUrl, check.snapshotSourceType, check.healthStatus, check.checkedAt, check.healthDetail, check.detectedCompanyName, check.checkedAt, check.target.id, check.lease).run();
+    const stored = check.entryDetection
+      ? await env.DB.prepare("UPDATE watch_targets SET status=?,last_checked_at=?,last_success_at=?,last_http_status=?,last_hash=?,last_error=?,snapshot=?,snapshot_url=?,snapshot_source_type=?,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,entry_status=?,entry_status_changed_at=CASE WHEN entry_status IS NULL OR entry_status<>? THEN ? ELSE entry_status_changed_at END,entry_last_checked_at=?,entry_url=?,entry_signal=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_until=? AND enabled=1")
+        .bind(storedStatus, check.checkedAt, check.checkedAt, check.status, check.hash, check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? null : check.healthDetail, check.snapshot, check.snapshotUrl, check.snapshotSourceType, check.healthStatus, check.checkedAt, check.healthDetail, check.detectedCompanyName, check.entryDetection.status, check.entryDetection.status, check.checkedAt, check.checkedAt, check.entryDetection.url, check.entryDetection.signal, check.checkedAt, check.target.id, check.lease).run()
+      : await env.DB.prepare("UPDATE watch_targets SET status=?,last_checked_at=?,last_success_at=?,last_http_status=?,last_hash=?,last_error=?,snapshot=?,snapshot_url=?,snapshot_source_type=?,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_until=? AND enabled=1")
+        .bind(storedStatus, check.checkedAt, check.checkedAt, check.status, check.hash, check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? null : check.healthDetail, check.snapshot, check.snapshotUrl, check.snapshotSourceType, check.healthStatus, check.checkedAt, check.healthDetail, check.detectedCompanyName, check.checkedAt, check.target.id, check.lease).run();
     if (!stored.meta.changes) { check.trace.log('source_complete', { completed: false, decision: 'lease-lost' }); return; }
   } catch {
     // Persistence failures are internal errors, not evidence that the source broke.
@@ -416,6 +420,17 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
     await finalizeMynaviEntryCheck(env, target, lease, now, httpStatus, fetchedUrl, detectedCompanyName, detection.status, detection.url, detection.signal, target.health_status === 'identity_mismatch', trace);
     return;
   }
+  let officialEntry: MynaviEntryDetection | undefined;
+  if (target.source_type === 'official') {
+    trace.stage = 'extraction';
+    const started = Date.now();
+    try { officialEntry = await inspectOfficialEntryStatus(inspection.html, fetchedUrl, trace); }
+    catch (error) {
+      officialEntry = { status: 'needs_review', url: null, signal: error instanceof Error ? error.name : 'DETECTOR_ERROR' };
+    }
+    trace.extractionMs += Date.now() - started;
+    trace.log('source_stage');
+  }
   const compatible = hasCompatibleSnapshot(target.snapshot, analysis);
   const sourceChanged = Boolean(target.snapshot && ((target.snapshot_url && target.snapshot_url !== target.normalized_url) || (target.snapshot_source_type && target.snapshot_source_type !== target.source_type) || !compatible));
   const recovering = Boolean(target.health_status && target.health_status !== 'healthy');
@@ -424,15 +439,43 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
   const baseline = !target.snapshot || !compatible || sourceChanged || target.snapshot_url !== target.normalized_url || target.snapshot_source_type !== target.source_type;
   const change = !baseline && !healthOnly ? compareSnapshots(target.snapshot, analysis) : null;
   const previousSnapshotHash = target.last_hash || (target.snapshot ? await sha256(target.snapshot) : null);
-  const event = change && hash !== target.last_hash ? buildPendingEvent(target, fetchedUrl, hash, change, runId) : null;
+  let event = change && hash !== target.last_hash ? buildPendingEvent(target, fetchedUrl, hash, change, runId) : null;
+  if (!event && !healthOnly && officialEntry?.status === 'open' && target.entry_status && target.entry_status !== 'open') {
+    const previousEntry = target.entry_status;
+    let shouldNotify = ['unknown', 'unavailable', 'reservation', 'briefing', 'closed', 'needs_review'].includes(previousEntry);
+    if (shouldNotify && (previousEntry === 'needs_review' || target.health_status === 'identity_mismatch')) {
+      const announced = await env.DB.prepare("SELECT id FROM watch_events WHERE watch_target_id=? AND event_type='entry_open' LIMIT 1").bind(target.id).first<{ id: string }>();
+      if (announced) shouldNotify = false;
+    }
+    if (shouldNotify) {
+      const entryHash = await sha256(`${target.id}|official-entry|${previousEntry}|open|${now}`);
+      event = {
+        id: crypto.randomUUID(),
+        type: 'entry_open',
+        title: titles.entry_open,
+        summary: '公式サイトでエントリー受付が確認されました。',
+        beforeExcerpt: previousEntry,
+        afterExcerpt: officialEntry.signal || 'open',
+        sourceUrl: officialEntry.url || fetchedUrl,
+        contentHash: entryHash,
+        change: { added: [], removed: [], normalizedAdded: [], normalizedRemoved: [], beforeExcerpt: previousEntry, afterExcerpt: officialEntry.signal || 'open', sectionLabel: 'エントリー', selector: 'official-entry', scope: 'company', sectionKey: 'company:official-entry', sharedChange: '' },
+        sharedCandidate: { targetId: target.id, companyId: target.company_id, host: new URL(fetchedUrl).hostname, selector: 'official-entry', sectionKey: 'company:official-entry', scope: 'company', text: '', runId },
+      };
+    }
+  }
   // A health-only inspection must not consume a real change before a business check.
   if (healthOnly && !baseline) {
-    await env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1").bind(now, target.id, lease).run();
+    if (officialEntry) {
+      await env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,entry_status=?,entry_status_changed_at=CASE WHEN entry_status IS NULL OR entry_status<>? THEN ? ELSE entry_status_changed_at END,entry_last_checked_at=?,entry_url=?,entry_signal=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1")
+        .bind(now, officialEntry.status, officialEntry.status, now, now, officialEntry.url, officialEntry.signal, target.id, lease).run();
+    } else {
+      await env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1").bind(now, target.id, lease).run();
+    }
     trace.log('source_complete', { completed: true, decision: 'health-only-baseline-preserved', healthStatus: 'healthy' });
     return;
   }
   trace.log('source_stage', { decision: baseline ? 'initialize-baseline' : event ? 'change-detected' : 'unchanged' });
-  const check: PendingCheck = { trace, target, lease, checkedAt: now, status: httpStatus, fetchedUrl, analysis, snapshot, hash, previousSnapshotHash, baseline, event, runId, healthStatus, healthDetail: healthStatus === 'source_changed' ? 'SOURCE_STRUCTURE_CHANGED' : null, detectedCompanyName, snapshotUrl: target.normalized_url, snapshotSourceType: target.source_type };
+  const check: PendingCheck = { trace, target, lease, checkedAt: now, status: httpStatus, fetchedUrl, analysis, snapshot, hash, previousSnapshotHash, baseline, event, runId, healthStatus, healthDetail: healthStatus === 'source_changed' ? 'SOURCE_STRUCTURE_CHANGED' : null, detectedCompanyName, snapshotUrl: target.normalized_url, snapshotSourceType: target.source_type, entryDetection: officialEntry };
   if (batch && event) batch.push(check);
   else await finalizeCheck(env, check, new Set());
 }
@@ -589,8 +632,13 @@ export default {
       }
       const id = crypto.randomUUID(), now = new Date().toISOString();
       const healthy = inspected.healthStatus === 'healthy' && 'analysis' in inspected;
-      const inserted = await env.DB.prepare("INSERT OR IGNORE INTO watch_targets(id,company_id,company_name,source_type,label,url,normalized_url,enabled,created_at,updated_at,status,last_checked_at,last_success_at,last_http_status,last_hash,last_error,snapshot,snapshot_url,snapshot_source_type,health_status,health_checked_at,health_detail,detected_company_name) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(id, body.companyId, body.companyName, sourceType, (body.label || '').trim(), normalized, normalized, now, now, healthy ? 'active' : 'error', now, healthy ? now : null, inspected.httpStatus, healthy && 'analysis' in inspected ? inspected.hash : null, healthy ? null : inspected.healthDetail, healthy && 'analysis' in inspected ? inspected.snapshot : null, healthy ? normalized : null, healthy ? sourceType : null, inspected.healthStatus, now, inspected.healthDetail, inspected.detectedCompanyName).run();
+      let initialEntry: MynaviEntryDetection | null = null;
+      if (healthy && 'html' in inspected && sourceType === 'official') {
+        try { initialEntry = await inspectOfficialEntryStatus(inspected.html, inspected.fetchedUrl, new SourceTrace({ id, company_id: body.companyId, source_type: sourceType }, crypto.randomUUID())); }
+        catch { initialEntry = { status: 'needs_review', url: null, signal: 'DETECTOR_ERROR' }; }
+      }
+      const inserted = await env.DB.prepare("INSERT OR IGNORE INTO watch_targets(id,company_id,company_name,source_type,label,url,normalized_url,enabled,created_at,updated_at,status,last_checked_at,last_success_at,last_http_status,last_hash,last_error,snapshot,snapshot_url,snapshot_source_type,health_status,health_checked_at,health_detail,detected_company_name,entry_status,entry_status_changed_at,entry_last_checked_at,entry_url,entry_signal) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(id, body.companyId, body.companyName, sourceType, (body.label || '').trim(), normalized, normalized, now, now, healthy ? 'active' : 'error', now, healthy ? now : null, inspected.httpStatus, healthy && 'analysis' in inspected ? inspected.hash : null, healthy ? null : inspected.healthDetail, healthy && 'analysis' in inspected ? inspected.snapshot : null, healthy ? normalized : null, healthy ? sourceType : null, inspected.healthStatus, now, inspected.healthDetail, inspected.detectedCompanyName, initialEntry?.status ?? null, initialEntry ? now : null, initialEntry ? now : null, initialEntry?.url ?? null, initialEntry?.signal ?? null).run();
       const target = await env.DB.prepare('SELECT * FROM watch_targets WHERE company_id=? AND normalized_url=?').bind(body.companyId, normalized).first<TargetRow>();
       if (!target) return json({ error: 'TARGET_CREATE_FAILED' }, 500, origin);
       if (!inserted.meta.changes) return json({ id: target.id, duplicate: true, queued: false, status: target.status, lastError: target.last_error || null }, 200, origin);
@@ -625,10 +673,15 @@ export default {
           const healthy = inspected.healthStatus === 'healthy' && 'analysis' in inspected;
           const verified = healthy && 'analysis' in inspected ? inspected : null;
           const now = new Date().toISOString();
+          let updatedEntry: MynaviEntryDetection | null = null;
+          if (verified && sourceType === 'official') {
+            try { updatedEntry = await inspectOfficialEntryStatus(verified.html, verified.fetchedUrl, new SourceTrace({ id, company_id: current.company_id, source_type: sourceType }, crypto.randomUUID())); }
+            catch { updatedEntry = { status: 'needs_review', url: null, signal: 'DETECTOR_ERROR' }; }
+          }
           try { await recordHealthTransition(env, current, inspected.healthStatus, inspected.healthDetail, inspected.detectedCompanyName, now); }
           catch { console.error({ event: 'SOURCE_HEALTH_EVENT_WRITE_FAILED', sourceId: current.id, stage: 'notification' }); }
-          await env.DB.prepare("UPDATE watch_targets SET enabled=?,status=?,last_error=?,last_http_status=?,lease_until=NULL,label=?,url=?,normalized_url=?,source_type=?,last_checked_at=?,last_success_at=CASE WHEN ?=1 THEN ? ELSE last_success_at END,last_hash=CASE WHEN ?=1 THEN ? ELSE last_hash END,snapshot=CASE WHEN ?=1 THEN ? ELSE snapshot END,snapshot_url=CASE WHEN ?=1 THEN ? ELSE snapshot_url END,snapshot_source_type=CASE WHEN ?=1 THEN ? ELSE snapshot_source_type END,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,entry_status=NULL,entry_status_changed_at=NULL,entry_last_checked_at=NULL,entry_url=NULL,entry_signal=NULL,updated_at=? WHERE id=?")
-            .bind(enabled ? 1 : 0, !enabled ? 'paused' : healthy ? 'active' : 'error', healthy ? null : inspected.healthDetail, inspected.httpStatus, body.label ?? current.label, normalized, normalized, sourceType, now, healthy ? 1 : 0, now, healthy ? 1 : 0, verified?.hash ?? null, healthy ? 1 : 0, verified?.snapshot ?? null, healthy ? 1 : 0, normalized, healthy ? 1 : 0, sourceType, inspected.healthStatus, now, inspected.healthDetail, inspected.detectedCompanyName, now, id).run();
+          await env.DB.prepare("UPDATE watch_targets SET enabled=?,status=?,last_error=?,last_http_status=?,lease_until=NULL,label=?,url=?,normalized_url=?,source_type=?,last_checked_at=?,last_success_at=CASE WHEN ?=1 THEN ? ELSE last_success_at END,last_hash=CASE WHEN ?=1 THEN ? ELSE last_hash END,snapshot=CASE WHEN ?=1 THEN ? ELSE snapshot END,snapshot_url=CASE WHEN ?=1 THEN ? ELSE snapshot_url END,snapshot_source_type=CASE WHEN ?=1 THEN ? ELSE snapshot_source_type END,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,entry_status=?,entry_status_changed_at=?,entry_last_checked_at=?,entry_url=?,entry_signal=?,updated_at=? WHERE id=?")
+            .bind(enabled ? 1 : 0, !enabled ? 'paused' : healthy ? 'active' : 'error', healthy ? null : inspected.healthDetail, inspected.httpStatus, body.label ?? current.label, normalized, normalized, sourceType, now, healthy ? 1 : 0, now, healthy ? 1 : 0, verified?.hash ?? null, healthy ? 1 : 0, verified?.snapshot ?? null, healthy ? 1 : 0, normalized, healthy ? 1 : 0, sourceType, inspected.healthStatus, now, inspected.healthDetail, inspected.detectedCompanyName, updatedEntry?.status ?? null, updatedEntry ? now : null, updatedEntry ? now : null, updatedEntry?.url ?? null, updatedEntry?.signal ?? null, now, id).run();
           const updated = await env.DB.prepare('SELECT * FROM watch_targets WHERE id=?').bind(id).first<TargetRow>();
           return json({ status: updated?.status || (healthy ? 'active' : 'error'), queued: false, lastError: updated?.last_error || null, sourceHealth: sourceHealthPayload(inspected) }, 200, origin);
         }

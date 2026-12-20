@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
+import { classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, detectOfficialEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findOfficialRecruitmentSubpages, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
 
 const mynaviUrl = 'https://job.mynavi.jp/28/pc/corpinfo/displayPrevEmployment/index/?corpId=292189&recruitingCourseId=27052359';
 
@@ -456,4 +456,62 @@ test('company identity matching ignores recruitment suffixes, spacing, and full-
   const mismatched = inspectRecruitmentContent(mismatchedHtml, 'official', 'https://vision.example.jp/recruit', '株式会社HRビジョン');
   assert.equal(mismatched.identityMatched, false);
   assert.equal(evaluateIdentity(mismatched), 'identity_mismatch');
+});
+
+test('official site entry detection distinguishes 2028 open, reservation, briefing, closed, past-year, and ambiguous pages', () => {
+  // Real-world shape modelled on 株式会社HRビジョン's official recruitment site (no company-specific rules).
+  const hrVisionTop = `<html><head><title>株式会社ＨＲビジョン 新卒採用サイト</title></head><body>
+    <header><a href="./recruiting/">募集要項</a><a href="https://www.openwork.jp/a0C1000000YqY2I/job/?n=1">ENTRY</a></header>
+    <main>
+      <section><h2>お知らせ</h2>
+        <ul>
+          <li><a href="https://www.openwork.jp/a0C1000000YqY2I/job/?n=1">2026.09.03 28卒向け会社説明会の募集受付を開始</a></li>
+          <li><a href="./recruiting/">2026.07.15 2028年卒の採用エントリー受付開始</a></li>
+        </ul>
+      </section>
+    </main></body></html>`;
+  const hrVisionSub = `<html><head><title>募集要項 | 株式会社ＨＲビジョン 新卒採用サイト</title></head><body>
+    <main><h1>募集要項</h1><p>2028年卒向けの募集要項を掲載しています。</p>
+      <a href="./2028/marketing-sales.php">マーケティング＆セールス</a>
+      <a href="./2028/engineer.php">Web開発エンジニア</a>
+    </main></body></html>`;
+
+  const subpages = findOfficialRecruitmentSubpages(hrVisionTop, 'https://hrvision.co.jp/newgrads/');
+  assert.deepEqual(subpages, ['https://hrvision.co.jp/newgrads/recruiting/']);
+
+  const open = detectOfficialEntryStatus(hrVisionTop, 'https://hrvision.co.jp/newgrads/', [{ url: subpages[0], html: hrVisionSub }]);
+  assert.equal(open.status, 'open');
+  assert.equal(open.url, 'https://www.openwork.jp/a0C1000000YqY2I/job/?n=1');
+  assert.match(open.signal || '', /2028年卒/);
+  assert.match(open.signal || '', /募集要項/);
+  assert.match(open.signal || '', /説明会/);
+
+  // Reservation / pre-entry only.
+  const reservationHtml = `<html><body><main><h1>2028年卒 新卒採用</h1><a href="https://example.co.jp/recruit/pre-entry">プレエントリーはこちら</a></main></body></html>`;
+  const reservation = detectOfficialEntryStatus(reservationHtml, 'https://example.co.jp/recruit/');
+  assert.equal(reservation.status, 'reservation');
+  assert.equal(reservation.url, 'https://example.co.jp/recruit/pre-entry');
+
+  // Briefing registration only (no formal entry).
+  const briefingHtml = `<html><body><main><h1>28卒 採用情報</h1><a href="https://example.co.jp/recruit/seminar">会社説明会予約はこちら</a></main></body></html>`;
+  const briefing = detectOfficialEntryStatus(briefingHtml, 'https://example.co.jp/recruit/');
+  assert.equal(briefing.status, 'briefing');
+  assert.equal(briefing.url, 'https://example.co.jp/recruit/seminar');
+
+  // Explicit 2028 closed.
+  const closedHtml = `<html><body><main><h1>2028年卒 新卒採用</h1><p>2028年卒のエントリー受付を終了しました。</p></main></body></html>`;
+  const closed = detectOfficialEntryStatus(closedHtml, 'https://example.co.jp/recruit/');
+  assert.equal(closed.status, 'closed');
+
+  // Past cohort only (2027年卒): must NOT be reported as 2028 open.
+  const pastOnlyHtml = `<html><body><main><h1>2027年卒 新卒採用</h1><a href="https://example.co.jp/2027/entry">ENTRY</a></main></body></html>`;
+  const pastOnly = detectOfficialEntryStatus(pastOnlyHtml, 'https://example.co.jp/recruit/');
+  assert.equal(pastOnly.status, 'unavailable');
+  assert.equal(pastOnly.url, null);
+
+  // Generic ENTRY button without any graduation year: must report needs_review, never fake open.
+  const ambiguousHtml = `<html><body><main><h1>採用情報</h1><a href="https://example.co.jp/entry">ENTRY</a></main></body></html>`;
+  const ambiguous = detectOfficialEntryStatus(ambiguousHtml, 'https://example.co.jp/recruit/');
+  assert.equal(ambiguous.status, 'needs_review');
+  assert.equal(ambiguous.url, null);
 });
