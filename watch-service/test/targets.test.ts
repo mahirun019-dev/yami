@@ -43,11 +43,11 @@ class MemoryD1 {
       },
       async run() {
         if (query.startsWith('INSERT OR IGNORE INTO watch_targets')) {
-          const [id, company_id, company_name, source_type, label, url, normalized_url, created_at, updated_at, status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name] = values as [string, string, string, StoredTarget['source_type'], string, string, string, string, string, StoredTarget['status'], string, string | null, number | null, string | null, string | null, string | null, string | null, StoredTarget['source_type'] | null, StoredTarget['health_status'], string, string | null, string | null];
+          const [id, company_id, company_name, source_type, label, url, normalized_url, created_at, updated_at, status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, entry_status, entry_status_changed_at, entry_last_checked_at, entry_url, entry_signal] = values as [string, string, string, StoredTarget['source_type'], string, string, string, string, string, StoredTarget['status'], string, string | null, number | null, string | null, string | null, string | null, string | null, StoredTarget['source_type'] | null, StoredTarget['health_status'], string, string | null, string | null, StoredTarget['entry_status'], string | null, string | null, string | null, string | null];
           const exists = [...db.targets.values()].some((row) => row.company_id === company_id && row.normalized_url === normalized_url);
           if (exists) return { meta: { changes: 0 } };
           db.writes += 1;
-          db.targets.set(id, { id, company_id, company_name, source_type, label, url, normalized_url, enabled: 1, created_at, updated_at, status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, lease_until: null });
+          db.targets.set(id, { id, company_id, company_name, source_type, label, url, normalized_url, enabled: 1, created_at, updated_at, status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, entry_status: entry_status ?? null, entry_status_changed_at: entry_status_changed_at ?? null, entry_last_checked_at: entry_last_checked_at ?? null, entry_url: entry_url ?? null, entry_signal: entry_signal ?? null, lease_until: null });
           return { meta: { changes: 1 } };
         }
         if (query.startsWith('INSERT OR IGNORE INTO watch_events')) {
@@ -130,11 +130,11 @@ class MemoryD1 {
           return { meta: { changes: 1 } };
         }
         if (query.startsWith('UPDATE watch_targets SET enabled=?,status=?,last_error=?,last_http_status=?,lease_until=NULL,label=?,url=?')) {
-          const [enabled, status, last_error, last_http_status, label, url, normalized_url, source_type, last_checked_at, setSuccess, successAt, setHash, last_hash, setSnapshot, snapshot, setSnapshotUrl, snapshot_url, setSnapshotType, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, updated_at, id] = values as [number, StoredTarget['status'], string | null, number | null, string, string, string, StoredTarget['source_type'], string, number, string, number, string | null, number, string | null, number, string, number, StoredTarget['source_type'], StoredTarget['health_status'], string, string | null, string | null, string, string];
+          const [enabled, status, last_error, last_http_status, label, url, normalized_url, source_type, last_checked_at, setSuccess, successAt, setHash, last_hash, setSnapshot, snapshot, setSnapshotUrl, snapshot_url, setSnapshotType, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, entry_status, entry_status_changed_at, entry_last_checked_at, entry_url, entry_signal, updated_at, id] = values as [number, StoredTarget['status'], string | null, number | null, string, string, string, StoredTarget['source_type'], string, number, string, number, string | null, number, string | null, number, string, number, StoredTarget['source_type'], StoredTarget['health_status'], string, string | null, string | null, StoredTarget['entry_status'], string | null, string | null, string | null, string | null, string, string];
           const row = db.targets.get(id);
           if (!row) return { meta: { changes: 0 } };
           db.writes += 1;
-          Object.assign(row, { enabled, status, last_error, last_http_status, lease_until: null, label, url, normalized_url, source_type, last_checked_at, last_success_at: setSuccess ? successAt : row.last_success_at, last_hash: setHash ? last_hash : row.last_hash, snapshot: setSnapshot ? snapshot : row.snapshot, snapshot_url: setSnapshotUrl ? snapshot_url : row.snapshot_url, snapshot_source_type: setSnapshotType ? snapshot_source_type : row.snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, entry_status: null, entry_status_changed_at: null, entry_last_checked_at: null, entry_url: null, entry_signal: null, updated_at });
+          Object.assign(row, { enabled, status, last_error, last_http_status, lease_until: null, label, url, normalized_url, source_type, last_checked_at, last_success_at: setSuccess ? successAt : row.last_success_at, last_hash: setHash ? last_hash : row.last_hash, snapshot: setSnapshot ? snapshot : row.snapshot, snapshot_url: setSnapshotUrl ? snapshot_url : row.snapshot_url, snapshot_source_type: setSnapshotType ? snapshot_source_type : row.snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, entry_status: entry_status ?? null, entry_status_changed_at: entry_status_changed_at ?? null, entry_last_checked_at: entry_last_checked_at ?? null, entry_url: entry_url ?? null, entry_signal: entry_signal ?? null, updated_at });
           return { meta: { changes: 1 } };
         }
         if (query.startsWith('UPDATE watch_targets SET enabled=?,status=?,last_error=NULL')) {
@@ -153,6 +153,14 @@ class MemoryD1 {
           return { meta: { changes: 1 } };
         }
         if (query.startsWith("UPDATE watch_targets SET status='active',health_status='healthy'")) {
+          if (query.includes('entry_status=?')) {
+            const [health_checked_at, entry_status, _entry_status_again, checkedAt, entry_last_checked_at, entry_url, entry_signal, id, lease] = values;
+            const row = db.targets.get(String(id));
+            if (!row || !row.enabled || row.lease_until !== lease) return { meta: { changes: 0 } };
+            const changed = row.entry_status !== entry_status;
+            Object.assign(row, { status: 'active', health_status: 'healthy', health_checked_at, health_detail: null, last_error: null, entry_status, entry_status_changed_at: changed || !row.entry_status_changed_at ? checkedAt : row.entry_status_changed_at, entry_last_checked_at, entry_url, entry_signal, transient_failure_count: 0, health_failure_run_id: null, health_alerted_at: null, lease_until: null });
+            return { meta: { changes: 1 } };
+          }
           const [health_checked_at, id, lease] = values;
           const row = db.targets.get(String(id));
           if (!row || !row.enabled || row.lease_until !== lease) return { meta: { changes: 0 } };

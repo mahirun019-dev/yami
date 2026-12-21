@@ -111,6 +111,302 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
   return { status: 'unavailable', url: null, signal: null };
 }
 
+const OFFICIAL_FORMAL_ENTRY_LABEL = /(?:^|\b)(?:entry|apply(?:\s+now)?)(?:\b|$)|^(?:本)?エントリー(?:する|はこちら|受付中|フォーム)?$|^(?:新卒)?応募(?:する|はこちら|フォーム)?$|採用エントリー(?:受付開始|受付中|はこちら)?/i;
+const OFFICIAL_RESERVATION_LABEL = /(?:プレエントリー|エントリー予約|先行エントリー|事前登録|pre[\s-]?entry)/i;
+const OFFICIAL_BRIEFING_LABEL = /(?:会社説明会|説明会(?:参加|予約|受付|申込|申し込み|はこちら)?|セミナー(?:予約|受付|申込|参加)?|オープン[・\s-]?カンパニー)/i;
+const OFFICIAL_CLOSED_LABEL = /(?:エントリー受付終了|エントリー終了|応募受付終了|募集(?:を)?終了|受付(?:を)?終了(?:しました)?|今年度の?(?:募集|採用|エントリー)は終了)/i;
+const OFFICIAL_GUIDELINE_LABEL = /(?:募集要項|採用情報|募集職種|採用データ|選考フロー|recruit(?:ing|ment)?|guideline|requirement)/i;
+const OFFICIAL_SUBPAGE_PATH = /(?:\/(?:recruit(?:ing|ment)?|guideline|requirements?|entry|newgrad(?:s|uate)?|fresh(?:ers)?|jobs?|seminar|briefing|2028)(?:\/|$|\.)|募集要項|採用情報)/i;
+const OFFICIAL_NON_HTML_EXT = /\.(?:pdf|docx?|xlsx?|pptx?|zip|png|jpe?g|gif|svg|webp|mp4|mov|ico)(?:$|\?)/i;
+const OFFICIAL_LOGIN_PATH = /(?:\/login|\/signin|\/mypage\/login|member-login|\/auth\/)/i;
+
+/** A graduation year as links write it: MyNavi's `/28/`, or `newgrad2028` in a form's address. */
+function cohortUrl(year: number): string {
+  return `job\\.mynavi\\.jp\\/${String(year).slice(-2)}\\/|(?:new[-_]?grads?|graduates?|fresh(?:ers)?|shinsotsu|saiyo)[-_]?${year}(?!\\d)`;
+}
+
+/** A sign-in page, unless its address is the application's own entry step (`/2028/applicant/login/baitai-entry/…`). */
+function isLoginOnly(pathname: string): boolean {
+  return OFFICIAL_LOGIN_PATH.test(pathname) && !/(?:entry|apply)(?:\/|$)/i.test(pathname);
+}
+
+function targetYearPattern(year: number): RegExp {
+  const short = String(year).slice(-2);
+  return new RegExp(`(?:${year}年?(?:度|卒|春|入社)|${short}卒|\\/${year}(?:\\/|$|\\b)|${cohortUrl(year)})`, 'i');
+}
+
+function pastYearsPattern(year: number): RegExp {
+  const years = [year - 3, year - 2, year - 1];
+  const parts = years.flatMap((y) => {
+    const s = String(y).slice(-2);
+    return [`${y}年?(?:度|卒|春|入社)`, `${s}卒`, `\\/${y}(?:\\/|$)`, cohortUrl(y)];
+  });
+  return new RegExp(`(?:${parts.join('|')})`, 'i');
+}
+
+function isPastYearOnly(text: string, targetYear: number): boolean {
+  return pastYearsPattern(targetYear).test(text) && !targetYearPattern(targetYear).test(text);
+}
+
+function officialActionHref($: CheerioAPI, node: any, pageUrl: string): string | null {
+  const href = $(node).attr('href');
+  if (!href || /^(?:#|javascript:|mailto:|tel:)/i.test(href.trim())) return null;
+  if (OFFICIAL_NON_HTML_EXT.test(href.trim())) return null;
+  try {
+    const resolved = new URL(href, pageUrl);
+    if (!['http:', 'https:'].includes(resolved.protocol)) return null;
+    if (PRIVATE_HOST.test(resolved.hostname) || /^\[.*\]$/.test(resolved.hostname)) return null;
+    if (isLoginOnly(resolved.pathname)) return null;
+    resolved.hash = '';
+    return resolved.toString();
+  } catch { return null; }
+}
+
+export function findOfficialRecruitmentSubpages(html: string, inputUrl: string): string[] {
+  const $ = load(html);
+  let base: URL;
+  try { base = new URL(inputUrl); } catch { return []; }
+  const currentNormalized = (() => { try { return normalizeUrl(inputUrl); } catch { return inputUrl; } })();
+  const scored: Array<{ url: string; score: number }> = [];
+  const seen = new Set<string>([currentNormalized]);
+
+  $('a[href]').each((_index, node) => {
+    const $node = $(node);
+    if (entryActionIsDisabled($, node)) return;
+    const href = officialActionHref($, node, inputUrl);
+    if (!href) return;
+    let parsed: URL;
+    try { parsed = new URL(href); } catch { return; }
+    if (parsed.origin !== base.origin) return;
+    const normalized = (() => { try { return normalizeUrl(href); } catch { return href; } })();
+    if (seen.has(normalized)) return;
+    const label = normalizeLine($node.attr('aria-label') || $node.attr('title') || $node.text());
+    const combined = `${label} ${parsed.pathname}`;
+    if (isPastYearOnly(combined, 2028)) return;
+    let score = 0;
+    if (/募集要項/.test(label)) score += 6;
+    if (targetYearPattern(2028).test(combined)) score += 5;
+    if (/エントリー|応募/.test(label)) score += 4;
+    if (OFFICIAL_GUIDELINE_LABEL.test(label)) score += 3;
+    if (OFFICIAL_SUBPAGE_PATH.test(parsed.pathname)) score += 3;
+    if (OFFICIAL_BRIEFING_LABEL.test(label)) score += 2;
+    if (score >= 3) {
+      seen.add(normalized);
+      scored.push({ url: normalized, score });
+    }
+  });
+
+  return scored.sort((a, b) => b.score - a.score).slice(0, 2).map((item) => item.url);
+}
+
+type OfficialActionCandidate = { url: string; label: string; score: number; hasTargetYear: boolean };
+
+/**
+ * Pure, deterministic recruitment status detector for official corporate recruitment sites.
+ * Evaluates the main page and optional recruitment subpages together, distinguishing:
+ * formal 2028 entry (`open`), pre-entry/reservation (`reservation`), briefing registration (`briefing`),
+ * explicit closed (`closed`), past-cohort-only (`unavailable`), and uncertain (`needs_review`).
+ */
+export function detectOfficialEntryStatus(
+  html: string,
+  inputUrl: string,
+  subpages: Array<{ url: string; html: string }> = [],
+  targetYear = 2028,
+): MynaviEntryDetection {
+  const targetRe = targetYearPattern(targetYear);
+  const pastRe = pastYearsPattern(targetYear);
+
+  let siteHasTargetYear = false;
+  let siteHasPastYear = false;
+  let siteHasGuidelines = false;
+  let siteHasBriefing = false;
+  let targetYearClosedSignal: string | null = null;
+  let genericClosedSignal: string | null = null;
+
+  const formalEntries: OfficialActionCandidate[] = [];
+  const reservations: OfficialActionCandidate[] = [];
+  const briefings: OfficialActionCandidate[] = [];
+
+  const pages = [{ url: inputUrl, html }, ...subpages];
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+    const page = pages[pageIndex];
+    const $ = load(page.html);
+    $('script,style,noscript,template,svg').remove();
+    const pageText = normalizeLine($('body').text());
+    const pageUrlAndText = `${page.url} ${pageText}`;
+    const pageHasTarget = targetRe.test(pageUrlAndText);
+    const pageHasPast = pastRe.test(pageUrlAndText);
+    if (pageHasTarget) siteHasTargetYear = true;
+    if (pageHasPast) siteHasPastYear = true;
+    if (OFFICIAL_GUIDELINE_LABEL.test(pageText)) siteHasGuidelines = true;
+    if (OFFICIAL_BRIEFING_LABEL.test(pageText)) siteHasBriefing = true;
+
+    // Check explicit closed announcements (scoped to target year or non-past lines).
+    $('p,li,h1,h2,h3,h4,dd,td,span,div').each((_idx, node) => {
+      const $node = $(node);
+      if ($node.children('p,li,div,section,article,table').length) return;
+      const text = normalizeLine($node.text());
+      if (!text || text.length > 140 || !OFFICIAL_CLOSED_LABEL.test(text)) return;
+      if (isPastYearOnly(text, targetYear)) return;
+      if (targetRe.test(text)) targetYearClosedSignal ||= text.slice(0, 60);
+      else if (pageHasTarget && !pageHasPast) genericClosedSignal ||= text.slice(0, 60);
+    });
+
+    // Scan actionable links on the page.
+    $('a[href]').each((_idx, node) => {
+      const $node = $(node);
+      if (entryActionIsDisabled($, node)) return;
+      const href = officialActionHref($, node, page.url);
+      if (!href) return;
+      const label = normalizeLine($node.attr('aria-label') || $node.attr('title') || $node.text());
+      if (!label || label.length > 120) return;
+      // A bare address as link text is a reference (e.g. a blog's /entry/2024/…), not an entry button.
+      if (/^https?:\/\//i.test(label)) return;
+      if (/ログイン|ログアウト|マイページ|個人情報|プライバシー|お問い合わせ/.test(label)) return;
+      const context = `${label} ${href}`;
+      if (isPastYearOnly(context, targetYear)) return;
+      const linkHasTarget = targetRe.test(context);
+      const isExternal = (() => {
+        try { return new URL(href).origin !== new URL(page.url).origin; } catch { return false; }
+      })();
+      const isEntryPath = /(?:entry|apply|job|recruit|mypage|snar\.jp|hrmos\.co|openwork\.jp|mynavi\.jp|rikunabi\.com|i-web|axol\.jp|talent-clip)/i.test(href);
+
+      if (OFFICIAL_RESERVATION_LABEL.test(label)) {
+        reservations.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
+        return;
+      }
+      if (OFFICIAL_BRIEFING_LABEL.test(label) && !OFFICIAL_FORMAL_ENTRY_LABEL.test(label)) {
+        briefings.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
+        return;
+      }
+      if (OFFICIAL_FORMAL_ENTRY_LABEL.test(label)) {
+        let score = 0;
+        if (isExternal && isEntryPath) score += 6;
+        else if (isEntryPath) score += 4;
+        if (linkHasTarget) score += 5;
+        if (/^(?:entry|エントリー|本エントリー|エントリーする|応募する)$/i.test(label)) score += 3;
+        if (pageIndex === 0) score += 1;
+        formalEntries.push({ url: href, label, score, hasTargetYear: linkHasTarget });
+      }
+    });
+  }
+
+  const sortBest = (list: OfficialActionCandidate[]) => [...list].sort((a, b) => b.score - a.score);
+  const bestEntry = sortBest(formalEntries)[0];
+  const bestReservation = sortBest(reservations)[0];
+  const bestBriefing = sortBest(briefings)[0];
+
+  const yearTag = `${targetYear}年卒`;
+  const buildSignal = (primary: string) => {
+    const tags: string[] = [yearTag, primary];
+    if (siteHasGuidelines && !primary.includes('募集要項')) tags.push('募集要項');
+    if ((siteHasBriefing || bestBriefing) && !primary.includes('説明会')) tags.push('説明会');
+    return tags.join(' · ');
+  };
+
+  // Explicit 2028 closed signal without any active 2028 entry link.
+  if (targetYearClosedSignal && !bestEntry) {
+    return { status: 'closed', url: null, signal: `${yearTag} · ${targetYearClosedSignal}` };
+  }
+
+  // Confirmed 2028 formal entry open.
+  if (bestEntry && (siteHasTargetYear || bestEntry.hasTargetYear)) {
+    return { status: 'open', url: bestEntry.url, signal: buildSignal(bestEntry.label) };
+  }
+
+  // Confirmed 2028 reservation / pre-entry.
+  if (bestReservation && (siteHasTargetYear || bestReservation.hasTargetYear)) {
+    return { status: 'reservation', url: bestReservation.url, signal: buildSignal(bestReservation.label) };
+  }
+
+  // Confirmed 2028 briefing registration only.
+  if (bestBriefing && (siteHasTargetYear || bestBriefing.hasTargetYear)) {
+    return { status: 'briefing', url: bestBriefing.url, signal: buildSignal(bestBriefing.label) };
+  }
+
+  // Generic closed signal on a confirmed 2028-only page.
+  if (genericClosedSignal && siteHasTargetYear) {
+    return { status: 'closed', url: null, signal: `${yearTag} · ${genericClosedSignal}` };
+  }
+
+  // Past cohort only (e.g. 2027年卒) with no 2028 information yet.
+  if (siteHasPastYear && !siteHasTargetYear) {
+    return { status: 'unavailable', url: null, signal: `${targetYear - 1}年卒以前の情報のみ` };
+  }
+
+  // Cannot reliably confirm 2028 recruitment status (e.g., generic ENTRY button without graduation year).
+  return { status: 'needs_review', url: null, signal: null };
+}
+
+export async function verifyOfficialEntryUrl(entryUrl: string, trace: SourceTrace): Promise<boolean> {
+  let normalized: string;
+  try { normalized = normalizeUrl(entryUrl); } catch { return false; }
+  const parsed = new URL(normalized);
+  if (isLoginOnly(parsed.pathname)) return false;
+  try {
+    await assertPublicDns(parsed.hostname, trace);
+    const head = await requestText(normalized, {
+      method: 'HEAD',
+      redirect: 'manual',
+      headers: { 'user-agent': CRAWLER_USER_AGENT, accept: 'text/html,*/*;q=0.8' },
+    }, trace, 'page', 8_000);
+    if (head.response.status >= 200 && head.response.status < 400) return true;
+    if (head.response.status === 405 || head.response.status === 501) {
+      const get = await requestText(normalized, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'user-agent': CRAWLER_USER_AGENT, accept: 'text/html,*/*;q=0.8' },
+      }, trace, 'page', 8_000);
+      return get.response.status >= 200 && get.response.status < 400;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function inspectOfficialEntryStatus(
+  html: string,
+  inputUrl: string,
+  trace: SourceTrace,
+  targetYear = 2028,
+): Promise<MynaviEntryDetection> {
+  const fetchedUrls = new Set<string>([(() => { try { return normalizeUrl(inputUrl); } catch { return inputUrl; } })()]);
+  const subpages: Array<{ url: string; html: string }> = [];
+  let detection = detectOfficialEntryStatus(html, inputUrl, [], targetYear);
+
+  // Follow up to 2 same-origin recruitment subpages when the main page alone doesn't confirm open 2028 entry + guidelines.
+  const needsSubpage = detection.status !== 'open' || !(detection.signal || '').includes('募集要項');
+  if (needsSubpage) {
+    const candidates = findOfficialRecruitmentSubpages(html, inputUrl);
+    for (const subUrl of candidates) {
+      if (trace.budget.requests >= 12) break;
+      try {
+        const sub = await fetchPage(subUrl, trace);
+        fetchedUrls.add((() => { try { return normalizeUrl(sub.url); } catch { return sub.url; } })());
+        subpages.push({ url: sub.url, html: sub.html });
+      } catch {
+        // Subpage fetch failures are non-fatal; fall back to whatever pages succeeded.
+      }
+    }
+    if (subpages.length) {
+      detection = detectOfficialEntryStatus(html, inputUrl, subpages, targetYear);
+    }
+  }
+
+  // Validate the detected entry URL if it wasn't already fetched during this check.
+  if (detection.url && ['open', 'reservation', 'briefing'].includes(detection.status)) {
+    const normalizedEntry = (() => { try { return normalizeUrl(detection.url); } catch { return detection.url; } })();
+    if (!fetchedUrls.has(normalizedEntry)) {
+      const ok = await verifyOfficialEntryUrl(detection.url, trace);
+      if (!ok) {
+        return { status: 'needs_review', url: null, signal: 'ENTRY_URL_UNVERIFIED' };
+      }
+    }
+  }
+  return detection;
+}
+
 export type SnapshotSection = {
   label: string;
   selector: string;
@@ -322,8 +618,28 @@ function removeRepeatedMynaviCompanyCards($: CheerioAPI, companyInfo: any) {
   for (const node of explicit) $(node).remove();
 }
 
+const TRAILING_RECRUITMENT_BRACKET = /\s*[【［\[(（]\s*(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒(?:・中途)?(?:採用|募集)?|中途(?:採用)?|キャリア(?:採用)?|採用(?:情報|サイト|ページ|トップ|特設サイト)?|募集要項|リクルートサイト|recruit(?:ing|ment)?|careers?)\s*[】］\])）]\s*$/i;
+const TRAILING_RECRUITMENT_PHRASE = /(?:[\s・/／\-–—]+|の)?(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒(?:・中途)?(?:採用(?:サイト|情報|ページ|トップ|特設サイト)?|募集)?|中途採用(?:サイト|情報|ページ|トップ)?|キャリア採用(?:サイト|情報|ページ|トップ)?|採用(?:情報(?:サイト)?|サイト|ページ|トップ|特設サイト)|募集要項|リクルートサイト)\s*$/i;
+const TRAILING_SEPARATED_RECRUITMENT_WORD = /(?:[\s・/／\-–—]+|の)(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:採用|recruit(?:ing|ment)?(?:\s+site)?|careers?(?:\s+site)?|new\s+grad(?:uate)?s?(?:\s+recruit(?:ing|ment)?)?)\s*$/i;
+const LEADING_RECRUITMENT_YEAR = /^(?:\d{4}年度?|\d{2,4}卒)\s+/;
+
+function stripRecruitmentAffixes(value: string): string {
+  let current = normalizeLine(value);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = current
+      .replace(TRAILING_RECRUITMENT_BRACKET, '')
+      .replace(TRAILING_RECRUITMENT_PHRASE, '')
+      .replace(TRAILING_SEPARATED_RECRUITMENT_WORD, '')
+      .replace(LEADING_RECRUITMENT_YEAR, '')
+      .trim();
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 export function companyIdentityKey(value: string): string {
-  return normalizeLine(value).normalize('NFKC').toLocaleLowerCase('ja-JP')
+  return stripRecruitmentAffixes(value).normalize('NFKC').toLocaleLowerCase('ja-JP')
     .replace(/[【［\[(（][^】］\])）]*(?:グループ|グループ会社)[^】］\])）]*[】］\])）]/g, '')
     .replace(/[（(][a-z]{2,8}[)）]$/i, '')
     .replace(/株式会社|有限会社|合同会社|合名会社|合資会社|\(株\)|\(有\)|\(同\)|\(名\)|\(資\)/g, '')
@@ -385,17 +701,14 @@ export function matchesCompanyIdentity(expected: string, actual: string): boolea
 type IdentityCandidate = { value: string; source: string; explicit: boolean };
 
 function cleanIdentityCandidate(value: string): string {
-  return normalizeLine(value)
-    // Not at 「・」: it is part of names such as オリックス・システム株式会社.
-    .replace(/\s*(?:\||｜| - | – | — ).*$/, '')
-    .replace(/(?:の)?(?:新卒採用|新卒募集|採用情報|採用サイト|募集要項|リクルートサイト|RECRUIT(?:MENT)?|CAREERS?)\s*$/i, '')
-    .replace(/^\d{4}年度?\s*/, '')
-    .trim();
+  // Not at 「・」: it is part of names such as オリックス・システム株式会社.
+  const head = normalizeLine(value).replace(/\s*(?:\||｜| - | – | — ).*$/, '');
+  return stripRecruitmentAffixes(head);
 }
 
 function isGenericRecruitmentLabel(value: string): boolean {
   const normalized = normalizeLine(value).replace(/[（(]\s*(?:新卒|中途|キャリア|採用)\s*[)）]$/i, '').trim();
-  return /^(?:新卒採用|新卒募集|採用情報|募集要項|採用サイト|リクルートサイト|recruit(?:ment)?|careers?)$/i.test(normalized);
+  return /^(?:(?:\d{2,4}年?(?:度|卒)?)\s*)?(?:新卒|新卒採用|新卒募集|中途採用|キャリア採用|採用|採用情報|募集要項|採用サイト|採用ページ|リクルートサイト|recruit(?:ing|ment)?|careers?)$/i.test(normalized);
 }
 
 function findIdentityCandidates($: CheerioAPI, sourceType: SourceType, inputUrl?: string): IdentityCandidate[] {
@@ -499,6 +812,7 @@ function inspectMixiRecruitmentDetail(html: string, inputUrl: string, targetComp
   removePlatformModules($, $('body'));
   const ignored: Record<string, number> = {};
   const sections: SnapshotSection[] = [];
+  let applyUrl: string | null = null;
   if (isMixiJob && titleMatches) {
     const titleLines = cleanLines([`募集職種: ${title}`], ignored);
     const detailUrl = url?.toString() || inputUrl;
@@ -520,18 +834,21 @@ function inspectMixiRecruitmentDetail(html: string, inputUrl: string, targetComp
         return entry.protocol === 'https:' && entry.hostname.toLowerCase() === 'mixi-recruit.snar.jp' && entry.pathname === '/entry.aspx' && entry.searchParams.has('entryid') ? entry.toString() : null;
       } catch { return null; }
     }).find(Boolean);
+    applyUrl = entryLink || null;
     if (entryLink) sections.push({ label: '応募リンク', selector: 'mixi-official-entry-link', scope: 'company', lines: [`応募リンク: ${entryLink}`], meaningfulLines: [`応募リンク: ${entryLink}`] });
   }
   const lines = [...new Set(sections.flatMap((section) => section.lines))];
   const text = lines.join('\n');
   const bodyDetails = sections.filter((section) => ['概要', '募集内容', '応募条件'].includes(section.label)).flatMap((section) => section.lines).join('\n');
   const rawLines = $('body').length ? collectBlockLines($, $('body')[0]) : [];
-  const valid = isMixiJob && titleMatches && sections.some((section) => section.label === '募集内容') && bodyDetails.length >= 100;
+  // Not every post has a 募集内容 heading (the design post goes 概要 → 応募条件).
+  const valid = isMixiJob && titleMatches && sections.some((section) => ['概要', '募集内容'].includes(section.label)) && bodyDetails.length >= 100;
   return {
     adapter: 'mixi-wp-detail-v1', selector: 'mixi-official-new-graduate-detail',
     rawTextLength: normalizeLine($('body').text()).length, cleanedTextLength: text.length,
     recruitmentTextLength: bodyDetails.length, highConfidenceLines: lines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
     text, sections, excludedSections: [], identityMatched, detectedCompanyName, rawLines, ignored, valid,
+    ...(valid && applyUrl ? { entry: { status: 'open' as const, url: applyUrl, signal: 'エントリーする' } } : {}),
   };
 }
 
