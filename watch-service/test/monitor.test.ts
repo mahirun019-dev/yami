@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { previewSource, classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
+import { pageMentionsCompany, previewSource, classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
 
 const mynaviUrl = 'https://job.mynavi.jp/28/pc/corpinfo/displayPrevEmployment/index/?corpId=292189&recruitingCourseId=27052359';
 
@@ -488,4 +488,18 @@ test('a pasted link previews the company the way the job site names it', () => {
   const guess = previewSource(official, 'https://hrvision.co.jp/newgrads/', null);
   assert.equal(guess.companyName, '株式会社HRビジョン');
   assert.equal(guess.confidence, 'guess');
+});
+
+test('a company site that names the registered company anywhere is not an identity mismatch', () => {
+  const orix = '<html><head><meta property="og:site_name" content="オリックス・システム株式会社"><title>新卒採用 ENTRY | 【公式】採用情報（新卒・キャリア） | オリックス・システム株式会社</title></head><body><main><h1>新卒採用エントリー</h1><section><h2>募集要項</h2><p>新卒採用の応募資格、募集職種、初任給、勤務地、勤務時間、休日休暇、福利厚生について掲載しています。エントリーはこちらから受け付けています。</p></section></main></body></html>';
+  const result = inspectRecruitmentContent(orix, 'official', 'https://www.orix.co.jp/system/recruit/entry/newgraduate.html', 'オリックス・システム株式会社');
+  assert.equal(result.identityMatched, true);
+  assert.notEqual(evaluateIdentity(result), 'identity_mismatch');
+  // A group page naming the registered company only in its body still matches.
+  const group = '<html><head><meta property="og:site_name" content="株式会社親会社ホールディングス"><title>株式会社親会社ホールディングス</title></head><body><main><h1>グループ採用</h1><p>子会社システムズ株式会社の新卒採用（募集職種・初任給・勤務地）について掲載しています。応募資格や選考フローもご確認ください。</p></main></body></html>';
+  assert.equal(inspectRecruitmentContent(group, 'official', 'https://parent.example/recruit', '子会社システムズ株式会社').identityMatched, true);
+  // A page about another company, which never names the registered one, is still a mismatch.
+  const other = '<html><head><meta property="og:site_name" content="株式会社ABC"><title>新卒採用 | 株式会社ABC</title></head><body><main><h1>株式会社ABC 新卒採用</h1><p>新卒採用の応募資格、募集職種、初任給、勤務地について掲載しています。</p></main></body></html>';
+  assert.equal(inspectRecruitmentContent(other, 'official', 'https://abc.example/recruit', '株式会社XYZ').identityMatched, false);
+  assert.equal(pageMentionsCompany('<html><body>株式会社XY</body></html>', 'XY'), false);
 });

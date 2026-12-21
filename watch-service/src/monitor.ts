@@ -358,6 +358,20 @@ export function companyIdentityParts(value: string): string[] {
   return [...parts];
 }
 
+/**
+ * Whether a company page names the registered company anywhere: title, site name or body, compared as identity keys
+ * (legal forms, spacing and punctuation ignored). A group company recruiting on its parent's site, or an ATS page that
+ * puts the job title first, still names the company somewhere; a wrong URL does not.
+ */
+export function pageMentionsCompany(html: string, expected: string): boolean {
+  const expectedKey = companyIdentityKey(expected);
+  if (expectedKey.length < 3) return false;
+  const $ = load(html);
+  $('script, style, noscript').remove();
+  const text = [$('title').text(), $('meta[property="og:site_name"]').attr('content') || '', $('meta[property="og:title"]').attr('content') || '', $('body').text()].join('\n');
+  return companyIdentityKey(text.slice(0, 2_000_000)).includes(expectedKey);
+}
+
 function identityKeyMatches(expectedKey: string, value: string): boolean {
   if (expectedKey.length < 2) return false;
   return companyIdentityParts(value).some((part) => companyIdentityKey(part) === expectedKey);
@@ -372,7 +386,8 @@ type IdentityCandidate = { value: string; source: string; explicit: boolean };
 
 function cleanIdentityCandidate(value: string): string {
   return normalizeLine(value)
-    .replace(/\s*(?:\||｜|・| - | – | — ).*$/, '')
+    // Not at 「・」: it is part of names such as オリックス・システム株式会社.
+    .replace(/\s*(?:\||｜| - | – | — ).*$/, '')
     .replace(/(?:の)?(?:新卒採用|新卒募集|採用情報|採用サイト|募集要項|リクルートサイト|RECRUIT(?:MENT)?|CAREERS?)\s*$/i, '')
     .replace(/^\d{4}年度?\s*/, '')
     .trim();
@@ -538,9 +553,11 @@ function inspectHrmosJobPage(html: string, inputUrl: string, targetCompanyName?:
   const identityCandidates = findIdentityCandidates($, 'official', inputUrl);
   const fallbackCompany = identityCandidates.find((candidate) => candidate.explicit)?.value || null;
   const detectedCompanyName = companyName || fallbackCompany;
-  const identityMatched = targetCompanyName
-    ? detectedCompanyName ? matchesCompanyIdentity(targetCompanyName, detectedCompanyName) : null
-    : null;
+  // HRMOS's 会社情報 table names the company outright and decides; without it, the page naming the company anywhere does.
+  const identityMatched = !targetCompanyName ? null
+    : companyName ? matchesCompanyIdentity(targetCompanyName, companyName)
+      : detectedCompanyName && matchesCompanyIdentity(targetCompanyName, detectedCompanyName) || pageMentionsCompany(html, targetCompanyName)
+        ? true : detectedCompanyName ? false : null;
 
   const ignored: Record<string, number> = {};
   const lines: string[] = [];
@@ -626,7 +643,9 @@ function inspectTalentioPage(html: string, inputUrl: string, targetCompanyName?:
   const expectedKey = targetCompanyName ? companyIdentityKey(targetCompanyName) : '';
   const matched = expectedKey ? identityCandidates.find((candidate) => identityKeyMatches(expectedKey, candidate.value)) : undefined;
   const detectedCompanyName = matched?.value || identityCandidates[0]?.value || null;
-  const identityMatched = targetCompanyName ? (matched ? true : detectedCompanyName ? false : null) : null;
+  const identityMatched = targetCompanyName
+    ? (matched || pageMentionsCompany(html, targetCompanyName) ? true : detectedCompanyName ? false : null)
+    : null;
 
   const ignored: Record<string, number> = {};
   const title = opening && typeof opening.name === 'string' ? normalizeLine(opening.name) : '';
@@ -927,8 +946,10 @@ export function inspectRecruitmentContent(html: string, sourceType: SourceType, 
   const expectedKey = targetCompanyName ? companyIdentityKey(targetCompanyName) : '';
   const matchedCandidate = expectedKey ? identityCandidates.find((candidate) => identityKeyMatches(expectedKey, candidate.value)) : undefined;
   const explicitMismatch = expectedKey ? identityCandidates.find((candidate) => candidate.explicit && !identityKeyMatches(expectedKey, candidate.value)) : undefined;
+  // MyNavi names the company in one heading, so that alone decides. A company site may name it anywhere.
+  const mentioned = Boolean(targetCompanyName && !isMynavi && !matchedCandidate && pageMentionsCompany(html, targetCompanyName));
   const identityMatched = targetCompanyName
-    ? matchedCandidate ? true : isMynavi || explicitMismatch ? false : null
+    ? matchedCandidate || mentioned ? true : isMynavi || explicitMismatch ? false : null
     : null;
   const detectedCompanyName = matchedCandidate?.value || explicitMismatch?.value || identityCandidates[0]?.value || null;
   const hasCanonicalMynaviSection = !isMynavi || specificSections.some((section) => section.selector !== '#companyHead');
