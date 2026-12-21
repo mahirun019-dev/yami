@@ -134,6 +134,8 @@ export type RecruitmentAnalysis = {
   rawLines: string[];
   ignored: Record<string, number>;
   valid: boolean;
+  /** Set only by adapters whose page states it (an ATS posting with its own apply route); otherwise unknown. */
+  entry?: { status: 'open'; url: string; signal: string };
 };
 
 export type SnapshotChange = {
@@ -581,6 +583,7 @@ function inspectHrmosJobPage(html: string, inputUrl: string, targetCompanyName?:
     recruitmentTextLength: content.length, highConfidenceLines: uniqueLines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
     text, sections: section, excludedSections: [], identityMatched, detectedCompanyName,
     rawLines: $('body').length ? collectBlockLines($, $('body')[0]) : [], ignored, valid,
+    ...(valid && applyUrl ? { entry: { status: 'open' as const, url: applyUrl, signal: 'HRMOS 応募ボタン' } } : {}),
   };
 }
 
@@ -650,6 +653,9 @@ function inspectTalentioPage(html: string, inputUrl: string, targetCompanyName?:
     recruitmentTextLength: content.length, highConfidenceLines: uniqueLines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
     text, sections, excludedSections: [], identityMatched, detectedCompanyName,
     rawLines: uniqueLines, ignored, valid,
+    // A published Talentio page with its apply form is open; an unpublished one is no longer served.
+    ...(valid && applyUrl && url && new URL(applyUrl).pathname === `${url.pathname.replace(/\/$/, '')}/apply`
+      ? { entry: { status: 'open' as const, url: applyUrl, signal: 'Talentio 応募フォーム' } } : {}),
   };
 }
 

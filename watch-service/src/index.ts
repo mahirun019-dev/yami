@@ -308,8 +308,14 @@ async function finalizeCheck(env: Env, check: PendingCheck, sharedChanges: Set<s
   try {
     check.trace.stage = 'persistence';
     const storedStatus = check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? 'active' : 'error';
-    const stored = await env.DB.prepare("UPDATE watch_targets SET status=?,last_checked_at=?,last_success_at=?,last_http_status=?,last_hash=?,last_error=?,snapshot=?,snapshot_url=?,snapshot_source_type=?,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_until=? AND enabled=1")
-      .bind(storedStatus, check.checkedAt, check.checkedAt, check.status, check.hash, check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? null : check.healthDetail, check.snapshot, check.snapshotUrl, check.snapshotSourceType, check.healthStatus, check.checkedAt, check.healthDetail, check.detectedCompanyName, check.checkedAt, check.target.id, check.lease).run();
+    // Official pages whose adapter states the apply route record it like MyNavi's entry state; others leave it unknown.
+    const entry = check.healthStatus === 'healthy' ? check.analysis.entry : undefined;
+    const entrySql = entry
+      ? ",entry_status=?,entry_status_changed_at=CASE WHEN entry_status IS NULL OR entry_status<>? THEN ? ELSE entry_status_changed_at END,entry_last_checked_at=?,entry_url=?,entry_signal=?"
+      : '';
+    const entryBinds = entry ? [entry.status, entry.status, check.checkedAt, check.checkedAt, entry.url, entry.signal] : [];
+    const stored = await env.DB.prepare(`UPDATE watch_targets SET status=?,last_checked_at=?,last_success_at=?,last_http_status=?,last_hash=?,last_error=?,snapshot=?,snapshot_url=?,snapshot_source_type=?,health_status=?,health_checked_at=?,health_detail=?,detected_company_name=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL,updated_at=?${entrySql} WHERE id=? AND lease_until=? AND enabled=1`)
+      .bind(storedStatus, check.checkedAt, check.checkedAt, check.status, check.hash, check.healthStatus === 'healthy' || check.healthStatus === 'source_changed' ? null : check.healthDetail, check.snapshot, check.snapshotUrl, check.snapshotSourceType, check.healthStatus, check.checkedAt, check.healthDetail, check.detectedCompanyName, check.checkedAt, ...entryBinds, check.target.id, check.lease).run();
     if (!stored.meta.changes) { check.trace.log('source_complete', { completed: false, decision: 'lease-lost' }); return; }
   } catch {
     // Persistence failures are internal errors, not evidence that the source broke.

@@ -455,8 +455,10 @@ test('Talentio adapter reads the posting from RecruitmentOpenPageView props, not
   assert.ok(result.text.includes('【勤務時間】'));
   assert.ok(!result.text.includes('表示しない項目'));
   assert.ok(!result.text.includes('1億円'));
+  assert.deepEqual(result.entry, { status: 'open', url: `${url}/apply`, signal: 'Talentio 応募フォーム' });
   const empty = inspectRecruitmentContent('<html><head><title>28卒QAエンジニア / 株式会社L is B</title></head><body></body></html>', 'official', url, 'L is B');
   assert.equal(empty.valid, false);
+  assert.equal(empty.entry, undefined);
 });
 
 test('MIXI new-graduate posts linked without the category are read at their new-graduate address', () => {

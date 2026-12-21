@@ -98,11 +98,19 @@ class MemoryD1 {
           return { meta: { changes: 1 } };
         }
         if (query.startsWith('UPDATE watch_targets SET status=?,last_checked_at=?')) {
-          const [status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, updated_at, id, lease_until] = values as [StoredTarget['status'], string, string, number, string, string | null, string, string, StoredTarget['source_type'], StoredTarget['health_status'], string, string | null, string | null, string, string, string];
+          const withEntry = query.includes(',entry_status=?');
+          const base = values.slice(0, 14);
+          const entry = withEntry ? values.slice(14, 20) : [];
+          const [id, lease_until] = values.slice(withEntry ? 20 : 14) as [string, string];
+          const [status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, updated_at] = base as [StoredTarget['status'], string, string, number, string, string | null, string, string, StoredTarget['source_type'], StoredTarget['health_status'], string, string | null, string | null, string];
           const row = db.targets.get(id);
           if (!row || row.lease_until !== lease_until || !row.enabled) return { meta: { changes: 0 } };
           db.writes += 1;
           Object.assign(row, { status, last_checked_at, last_success_at, last_http_status, last_hash, last_error, snapshot, snapshot_url, snapshot_source_type, health_status, health_checked_at, health_detail, detected_company_name, updated_at, lease_until: null, transient_failure_count: 0, health_failure_run_id: null, health_alerted_at: null });
+          if (withEntry) {
+            const [entry_status, , changed_at, entry_last_checked_at, entry_url, entry_signal] = entry as [string, string, string, string, string, string];
+            Object.assign(row, { entry_status, entry_last_checked_at, entry_url, entry_signal, ...((row as { entry_status?: string | null }).entry_status !== entry_status ? { entry_status_changed_at: changed_at } : {}) });
+          }
           return { meta: { changes: 1 } };
         }
         if (query.startsWith("UPDATE watch_targets SET status='error',last_checked_at=?") && query.includes('health_status=?')) {
