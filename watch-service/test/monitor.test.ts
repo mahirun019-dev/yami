@@ -428,3 +428,48 @@ test('the same sentence with a changed number is reported', () => {
   assert.ok(change.added.some((item) => item.text.includes('260,000')));
   assert.ok(compareSnapshots(serializeSnapshot(before), analyzeMynavi({ notice: '採用情報を公開しています。2029年卒向けの募集は随時更新します。' })));
 });
+
+test('Talentio adapter reads the posting from RecruitmentOpenPageView props, not the empty server HTML', () => {
+  const url = 'https://open.talentio.com/r/1/c/l-is-b/pages/130938';
+  const props = {
+    companyId: 2420,
+    recruitmentOpenPage: {
+      id: 130938, name: '28卒QAエンジニア', publishedUrl: url, publishedApplyUrl: `${url}/apply`,
+      requisitionDetails: [
+        { name: '業務内容', value: '**具体的な業務内容**\n・テスト実施\n・開発者へのフィードバック管理\n・テスト改善提案', selected: true },
+        { name: '選考プロセス', value: '書類選考→一次面接→最終面接→内定。新卒採用の応募資格は2028年3月卒業見込みの方です。', selected: true },
+        { name: '非公開', value: '表示しない項目', selected: false },
+      ],
+      jobDescriptionDetails: [{ name: '勤務時間', value: 'フレックスタイム制\n9:30〜18:00 (コアタイム11:00～16:00)', selected: true }],
+      requisitionCompanyAttributes: [{ id: 'common_stock', name: '資本金', value: '1億円', selected: true }],
+    },
+  };
+  const attr = JSON.stringify(props).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const html = `<html><head><title>28卒QAエンジニア / 株式会社L is B</title></head><body><div data-react-class="RecruitmentOpenPageView/index.RecruitmentOpenPageView" data-react-props="${attr}"></div></body></html>`;
+  const result = inspectRecruitmentContent(html, 'official', url, 'L is B');
+  assert.equal(result.adapter, 'talentio-open-page-v1');
+  assert.equal(result.identityMatched, true);
+  assert.equal(result.valid, true);
+  assert.equal(evaluateIdentity(result), null);
+  assert.ok(result.text.includes('・テスト実施'));
+  assert.ok(result.text.includes('【勤務時間】'));
+  assert.ok(!result.text.includes('表示しない項目'));
+  assert.ok(!result.text.includes('1億円'));
+  const empty = inspectRecruitmentContent('<html><head><title>28卒QAエンジニア / 株式会社L is B</title></head><body></body></html>', 'official', url, 'L is B');
+  assert.equal(empty.valid, false);
+});
+
+test('MIXI new-graduate posts linked without the category are read at their new-graduate address', () => {
+  const listing = `<script>mixiObj.catSlugToIdConversionTable = JSON.parse('{"new-graduate":113,"career":112}');</script>`;
+  const posts = parseMixiNewGraduatePosts(listing, [
+    { id: 14679, status: 'publish', title: { rendered: '【2028年】【コーポレート職（法務）】MIXI新卒採用' }, link: 'https://mixigroup-recruit.mixi.co.jp/recruitment-category/14679/', categories: [113] },
+    { id: 14426, status: 'publish', title: { rendered: '【2028年】【エンジニア職】MIXI新卒採用' }, link: 'https://mixigroup-recruit.mixi.co.jp/recruitment-category/new-graduate/14426/', categories: [113] },
+  ]);
+  assert.deepEqual(posts.map((post) => post.url), [
+    'https://mixigroup-recruit.mixi.co.jp/recruitment-category/new-graduate/14426/',
+    'https://mixigroup-recruit.mixi.co.jp/recruitment-category/new-graduate/14679/',
+  ]);
+  assert.throws(() => parseMixiNewGraduatePosts(listing, [
+    { id: 14679, status: 'publish', title: { rendered: '【2028年】【法務】MIXI新卒採用' }, link: 'https://mixigroup-recruit.mixi.co.jp/recruitment-category/99999/', categories: [113] },
+  ]), /MIXI_JOB_LINK_INVALID/);
+});

@@ -18,6 +18,8 @@ const CRAWLER_PRODUCT_TOKEN = 'CareerFlowWatch';
 const CRAWLER_USER_AGENT = `${CRAWLER_PRODUCT_TOKEN}/1.0 (+public recruitment monitor)`;
 const MIXI_RECRUIT_HOST = 'mixigroup-recruit.mixi.co.jp';
 const HRMOS_HOST = 'hrmos.co';
+const TALENTIO_HOST = 'open.talentio.com';
+const TALENTIO_PAGE_PATH = /^\/r\/\d+\/c\/[^/]+\/pages\/\d+\/?$/;
 
 export type MynaviEntryDetection = { status: MynaviEntryStatus; url: string | null; signal: string | null };
 
@@ -446,11 +448,16 @@ export function parseMixiNewGraduatePosts(listingHtml: string, payload: unknown)
     if (post.status !== 'publish' || !categories.includes(categoryId) || !/2028年/.test(title) || !/MIXI新卒採用/.test(title)) continue;
     let url: URL;
     try { url = new URL(String(post.link)); } catch { throw new Error('MIXI_JOB_LINK_INVALID'); }
-    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== MIXI_RECRUIT_HOST || !/^\/recruitment-category\/new-graduate\/\d+\/?$/.test(url.pathname)) {
+    // Some new-graduate posts are linked without the category (/recruitment-category/14679/); both serve the same
+    // post, so that link is read at its new-graduate address, which the detail inspector checks.
+    const linked = url.pathname.match(/^\/recruitment-category\/(?:new-graduate\/)?(\d+)\/?$/);
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== MIXI_RECRUIT_HOST || !linked) {
       throw new Error('MIXI_JOB_LINK_INVALID');
     }
     const id = Number(post.id);
     if (!Number.isInteger(id) || id <= 0) throw new Error('MIXI_JOB_ID_INVALID');
+    if (Number(linked[1]) !== id) throw new Error('MIXI_JOB_LINK_INVALID');
+    url.pathname = `/recruitment-category/new-graduate/${id}/`;
     posts.push({ id, title, url: url.toString() });
   }
   return posts.sort((left, right) => left.id - right.id);
@@ -574,6 +581,75 @@ function inspectHrmosJobPage(html: string, inputUrl: string, targetCompanyName?:
     recruitmentTextLength: content.length, highConfidenceLines: uniqueLines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
     text, sections: section, excludedSections: [], identityMatched, detectedCompanyName,
     rawLines: $('body').length ? collectBlockLines($, $('body')[0]) : [], ignored, valid,
+  };
+}
+
+type TalentioDetail = { name?: unknown; value?: unknown; selected?: unknown };
+
+function talentioDetailLines(details: unknown, ignored: Record<string, number>): string[] {
+  if (!Array.isArray(details)) return [];
+  const lines: string[] = [];
+  for (const detail of details as TalentioDetail[]) {
+    if (!detail || detail.selected === false || typeof detail.value !== 'string') continue;
+    const body = detail.value.split('\n').map((line) => normalizeLine(line.replace(/\*\*|__/g, '').replace(/^#+\s*/, ''))).filter(Boolean);
+    const cleaned = cleanLines(body, ignored);
+    if (!cleaned.length) continue;
+    const name = typeof detail.name === 'string' ? normalizeLine(detail.name) : '';
+    if (name) lines.push(`【${name}】`);
+    lines.push(...cleaned);
+  }
+  return lines;
+}
+
+/**
+ * Talentio job pages draw the posting in the browser: the HTML carries it only as the `data-react-props` of
+ * RecruitmentOpenPageView. The job's own fields are read from there; the company attributes (設立, 資本金 …) are left out.
+ */
+function inspectTalentioPage(html: string, inputUrl: string, targetCompanyName?: string): RecruitmentAnalysis {
+  const $ = load(html);
+  let url: URL | null = null;
+  try { url = new URL(inputUrl); } catch { /* handled as an invalid page below */ }
+  const pagePath = url?.hostname.toLowerCase() === TALENTIO_HOST && TALENTIO_PAGE_PATH.test(url.pathname);
+  let page: Record<string, unknown> | null = null;
+  $('[data-react-class]').each((_index, node) => {
+    if (page || !/RecruitmentOpenPageView/.test($(node).attr('data-react-class') || '')) return;
+    try {
+      const props = JSON.parse($(node).attr('data-react-props') || '{}');
+      if (props && typeof props.recruitmentOpenPage === 'object') page = props.recruitmentOpenPage;
+    } catch { /* not readable: an invalid page */ }
+  });
+  const opening = page as Record<string, unknown> | null;
+  const identityCandidates = findIdentityCandidates($, 'official', inputUrl);
+  const expectedKey = targetCompanyName ? companyIdentityKey(targetCompanyName) : '';
+  const matched = expectedKey ? identityCandidates.find((candidate) => identityKeyMatches(expectedKey, candidate.value)) : undefined;
+  const detectedCompanyName = matched?.value || identityCandidates[0]?.value || null;
+  const identityMatched = targetCompanyName ? (matched ? true : detectedCompanyName ? false : null) : null;
+
+  const ignored: Record<string, number> = {};
+  const title = opening && typeof opening.name === 'string' ? normalizeLine(opening.name) : '';
+  const details = opening ? [...talentioDetailLines(opening.requisitionDetails, ignored), ...talentioDetailLines(opening.jobDescriptionDetails, ignored)] : [];
+  const lines: string[] = [];
+  if (title) lines.push(`職種: ${title}`);
+  const sameOrigin = (value: unknown) => {
+    if (typeof value !== 'string' || !url) return null;
+    try { const candidate = new URL(value, inputUrl); return candidate.protocol === 'https:' && candidate.hostname === url.hostname ? candidate.toString() : null; } catch { return null; }
+  };
+  const detailUrl = sameOrigin(opening?.publishedUrl);
+  const applyUrl = sameOrigin(opening?.publishedApplyUrl);
+  if (detailUrl) lines.push(`詳細ページ: ${detailUrl}`);
+  lines.push(...details);
+  if (applyUrl) lines.push(`応募ページ: ${applyUrl}`);
+  const uniqueLines = [...new Set(lines)].slice(0, 1000);
+  const content = details.join('\n');
+  const valid = Boolean(pagePath && title && content.length >= 100);
+  const sections: SnapshotSection[] = uniqueLines.length ? [{ label: '募集要項', selector: 'talentio-open-page-props', scope: 'company', lines: uniqueLines, meaningfulLines: uniqueLines }] : [];
+  const text = uniqueLines.join('\n');
+  return {
+    adapter: 'talentio-open-page-v1', selector: 'talentio-recruitment-open-page',
+    rawTextLength: normalizeLine($('body').text()).length, cleanedTextLength: text.length,
+    recruitmentTextLength: content.length, highConfidenceLines: uniqueLines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
+    text, sections, excludedSections: [], identityMatched, detectedCompanyName,
+    rawLines: uniqueLines, ignored, valid,
   };
 }
 
@@ -808,6 +884,7 @@ export function inspectRecruitmentContent(html: string, sourceType: SourceType, 
   let pathname = '';
   try { const parsed = inputUrl ? new URL(inputUrl) : null; hostname = parsed?.hostname.toLowerCase() || ''; pathname = parsed?.pathname || ''; } catch { /* The generic inspector handles invalid optional URLs. */ }
   if (hostname === HRMOS_HOST && /^\/pages\/[^/]+\/jobs\/[^/]+\/?$/.test(pathname)) return inspectHrmosJobPage(html, inputUrl || '', targetCompanyName);
+  if (hostname === TALENTIO_HOST && TALENTIO_PAGE_PATH.test(pathname)) return inspectTalentioPage(html, inputUrl || '', targetCompanyName);
   if (hostname === MIXI_RECRUIT_HOST && /^\/recruitment-category\/new-graduate\/\d+\/?$/.test(pathname)) return inspectMixiRecruitmentDetail(html, inputUrl || '', targetCompanyName);
   const $ = load(html);
   const rawTextLength = normalizeLine($('body').text()).length;
