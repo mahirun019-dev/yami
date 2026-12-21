@@ -297,6 +297,18 @@ test('company identity normalization is exact after legal-form and typography no
   ]) assert.equal(matchesCompanyIdentity(expected, actual), true, `${expected} should match ${actual}`);
   assert.equal(matchesCompanyIdentity('株式会社Aiming', '(株)エイティング'), false);
   assert.equal(matchesCompanyIdentity('東京ガスiネット', '東京ガス'), false);
+  assert.equal(matchesCompanyIdentity('東京ガス', '東京ガスiネット'), false);
+});
+
+test('an official page naming the company beside a job title or 新卒 matches the registered company', () => {
+  assert.equal(matchesCompanyIdentity('L is B', '28卒 QAエンジニア / 株式会社L is B'), true);
+  assert.equal(matchesCompanyIdentity('株式会社HRビジョン', '株式会社HRビジョン 新卒'), true);
+  assert.equal(matchesCompanyIdentity('株式会社HRビジョン', '2028年度 株式会社HRビジョン 本選考'), true);
+  assert.equal(matchesCompanyIdentity('株式会社HRビジョン', '株式会社HRビジョンズ 新卒'), false);
+  assert.equal(matchesCompanyIdentity('L is B', '28卒 QAエンジニア / 株式会社ABC'), false);
+  const page = inspectRecruitmentContent('<html><head><title>28卒 QAエンジニア / 株式会社L is B</title></head><body><main><h1>28卒 QAエンジニア / 株式会社L is B</h1><section><h2>募集要項</h2><p>新卒採用の応募資格、募集職種、初任給、勤務地、勤務時間、休日休暇、福利厚生について掲載しています。エントリーはこちらから受け付けています。</p></section></main></body></html>', 'official', 'https://www.l-is-b.com/recruit/qa', 'L is B');
+  assert.equal(page.identityMatched, true);
+  assert.notEqual(evaluateIdentity(page), 'identity_mismatch');
 });
 
 test('health classification distinguishes access, auth, extraction, and uncertainty failures', () => {

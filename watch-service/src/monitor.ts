@@ -328,10 +328,40 @@ export function companyIdentityKey(value: string): string {
     .replace(/[\p{P}\p{S}\s\u00a0]/gu, '');
 }
 
+// Words a page puts beside the company name: the graduation year, 新卒 / 採用, a job title after a slash.
+const IDENTITY_QUALIFIER = /^(?:\d{2,4}(?:年度?|卒)?(?:卒|入社|新卒)?|新卒|中途|キャリア|採用|募集|本選考|インターン(?:シップ)?|エントリー|recruit(?:ment|ing)?|careers?|new\s*grad(?:uate)?s?)$/i;
+
+/**
+ * The whole name and each piece between clear separators (／ | ｜ 【】 （） and spaced dashes), each also without
+ * qualifier words such as 28卒 or 新卒. 「28卒 QAエンジニア / 株式会社L is B」 thus yields 「株式会社L is B」. The pieces
+ * are compared whole, so 東京ガスiネット never becomes 東京ガス.
+ */
+export function companyIdentityParts(value: string): string[] {
+  const line = normalizeLine(value).normalize('NFKC');
+  const pieces = [line, ...line.split(/\s*(?:[\/|｜【】「」『』\[\]]|\s[-–—]\s)\s*/)];
+  const parts = new Set<string>();
+  for (const piece of pieces) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    parts.add(trimmed);
+    const words = trimmed.split(/\s+/);
+    let start = 0;
+    let end = words.length;
+    while (start < end && IDENTITY_QUALIFIER.test(words[start])) start += 1;
+    while (end > start && IDENTITY_QUALIFIER.test(words[end - 1])) end -= 1;
+    if (end > start && (start > 0 || end < words.length)) parts.add(words.slice(start, end).join(' '));
+  }
+  return [...parts];
+}
+
+function identityKeyMatches(expectedKey: string, value: string): boolean {
+  if (expectedKey.length < 2) return false;
+  return companyIdentityParts(value).some((part) => companyIdentityKey(part) === expectedKey);
+}
+
 export function matchesCompanyIdentity(expected: string, actual: string): boolean {
   const expectedKey = companyIdentityKey(expected);
-  const actualKey = companyIdentityKey(actual);
-  return expectedKey.length >= 2 && actualKey.length >= 2 && expectedKey === actualKey;
+  return companyIdentityKey(actual).length >= 2 && identityKeyMatches(expectedKey, actual);
 }
 
 type IdentityCandidate = { value: string; source: string; explicit: boolean };
@@ -812,8 +842,8 @@ export function inspectRecruitmentContent(html: string, sourceType: SourceType, 
   const text = allLines.join('\n').slice(0, 100_000);
   const identityCandidates = findIdentityCandidates($, sourceType, inputUrl);
   const expectedKey = targetCompanyName ? companyIdentityKey(targetCompanyName) : '';
-  const matchedCandidate = expectedKey ? identityCandidates.find((candidate) => companyIdentityKey(candidate.value) === expectedKey) : undefined;
-  const explicitMismatch = expectedKey ? identityCandidates.find((candidate) => candidate.explicit && companyIdentityKey(candidate.value) !== expectedKey) : undefined;
+  const matchedCandidate = expectedKey ? identityCandidates.find((candidate) => identityKeyMatches(expectedKey, candidate.value)) : undefined;
+  const explicitMismatch = expectedKey ? identityCandidates.find((candidate) => candidate.explicit && !identityKeyMatches(expectedKey, candidate.value)) : undefined;
   const identityMatched = targetCompanyName
     ? matchedCandidate ? true : isMynavi || explicitMismatch ? false : null
     : null;
