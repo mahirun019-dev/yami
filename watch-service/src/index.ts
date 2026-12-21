@@ -1,4 +1,4 @@
-import { classifyChange, classifyFetchFailure, compareSnapshots, detectMynaviEntryStatus, evaluateIdentity, fetchMixiRecruitmentPosts, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, isMixiRecruitmentListingUrl, normalizeUrl, parseMixiNewGraduatePosts, serializeSnapshot, sha256 } from './monitor';
+import { classifyChange, classifyFetchFailure, compareSnapshots, detectMynaviEntryStatus, evaluateIdentity, fetchMixiRecruitmentPosts, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, isMixiRecruitmentListingUrl, normalizeUrl, parseMixiNewGraduatePosts, previewSource, serializeSnapshot, sha256 } from './monitor';
 import type { MixiRecruitmentPost, RecruitmentAnalysis, SharedChangeCandidate, SnapshotChange } from './monitor';
 import type { Env, EventType, MynaviEntryStatus, SourceHealthStatus, SourceType, TargetRow } from './types';
 import { CheckError, SourceTrace, checkError, runBudget } from './reliability';
@@ -577,6 +577,17 @@ export default {
       }
       ctx.waitUntil(runManualHealthChecks(env, rows.results.filter((target) => leases.has(target.id)), leases));
       return json({ queued: queuedIds.length, queuedIds, total: rows.results.length }, 202, origin);
+    }
+    // Reads a pasted job link for a company not yet registered: no target is created and nothing is stored.
+    if (url.pathname === '/api/preview' && request.method === 'POST') {
+      const body = await request.json<{ url?: string }>().catch(() => ({} as { url?: string }));
+      if (!body.url) return json({ error: 'INVALID_INPUT' }, 400, origin);
+      let normalized: string;
+      try { normalized = normalizeUrl(body.url); } catch (error) { return json({ error: error instanceof Error ? error.message : 'INVALID_URL' }, 400, origin); }
+      const sourceType: SourceType = new URL(normalized).hostname.toLowerCase() === 'job.mynavi.jp' ? 'mynavi' : 'official';
+      const inspected = await inspectSource({ url: normalized, source_type: sourceType, company_name: '' });
+      if (!('analysis' in inspected)) return json({ error: inspected.healthDetail, url: normalized, sourceType }, 422, origin);
+      return json({ url: normalized, sourceType, ...previewSource(inspected.html, inspected.fetchedUrl, inspected.analysis) }, 200, origin);
     }
     if (url.pathname === '/api/targets' && request.method === 'POST') {
       const body = await request.json<{ companyId?: string; companyName?: string; sourceType?: SourceType; label?: string; url?: string; confirmUnverified?: boolean }>();

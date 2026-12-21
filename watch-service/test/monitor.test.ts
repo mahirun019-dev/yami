@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
+import { previewSource, classifyChange, classifyFetchFailure, compareSnapshots, detectMeaningfulChange, detectMynaviEntryStatus, evaluateIdentity, extractMeaningfulText, fetchPage, findPlatformSharedChanges, hasCompatibleSnapshot, inspectRecruitmentContent, matchesCompanyIdentity, normalizeUrl, parseMixiNewGraduatePosts, robotsDecision, serializeSnapshot } from '../src/monitor';
 
 const mynaviUrl = 'https://job.mynavi.jp/28/pc/corpinfo/displayPrevEmployment/index/?corpId=292189&recruitingCourseId=27052359';
 
@@ -474,4 +474,18 @@ test('MIXI new-graduate posts linked without the category are read at their new-
   assert.throws(() => parseMixiNewGraduatePosts(listing, [
     { id: 14679, status: 'publish', title: { rendered: '【2028年】【法務】MIXI新卒採用' }, link: 'https://mixigroup-recruit.mixi.co.jp/recruitment-category/99999/', categories: [113] },
   ]), /MIXI_JOB_LINK_INVALID/);
+});
+
+test('a pasted link previews the company the way the job site names it', () => {
+  const mynavi = '<html><body><div id="companyHead"><h1>(株)エイティング</h1></div><div class="heading2"><div class="category"><h2>業種</h2><ul><li><span>ゲームソフト</span></li><li><span>ソフトウエア</span></li></ul></div></div></body></html>';
+  assert.deepEqual(previewSource(mynavi, 'https://job.mynavi.jp/28/pc/search/corp230455/outline.html', null),
+    { companyName: '株式会社エイティング', jobTitle: null, industry: 'ゲームソフト', confidence: 'platform' });
+  const props = JSON.stringify({ recruitmentOpenPage: { name: '28卒QAエンジニア' } }).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const talentio = `<html><head><title>28卒QAエンジニア / 株式会社L is B</title></head><body><div data-react-class="RecruitmentOpenPageView/index.RecruitmentOpenPageView" data-react-props="${props}"></div></body></html>`;
+  assert.deepEqual(previewSource(talentio, 'https://open.talentio.com/r/1/c/l-is-b/pages/130938', null),
+    { companyName: '株式会社L is B', jobTitle: '28卒QAエンジニア', industry: null, confidence: 'platform' });
+  const official = '<html><head><meta property="og:site_name" content="株式会社HRビジョン 新卒採用"><title>新卒採用 | 株式会社HRビジョン</title></head><body><h1>エンジニア職</h1></body></html>';
+  const guess = previewSource(official, 'https://hrvision.co.jp/newgrads/', null);
+  assert.equal(guess.companyName, '株式会社HRビジョン');
+  assert.equal(guess.confidence, 'guess');
 });

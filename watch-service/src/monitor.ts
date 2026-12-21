@@ -1174,3 +1174,69 @@ export async function fetchPage(input: string, trace = new SourceTrace({ id: 'in
   }
   throw new Error('TOO_MANY_REDIRECTS');
 }
+
+export type SourcePreview = {
+  companyName: string | null;
+  jobTitle: string | null;
+  industry: string | null;
+  /** `platform`: read from a field the job site itself labels (MyNavi's heading, an ATS posting). `guess`: from a company site's title. */
+  confidence: 'platform' | 'guess';
+};
+
+const LEGAL_FORM = /株式会社|有限会社|合同会社|\(株\)|（株）|\(有\)|（有）|\(同\)|（同）/;
+
+/** (株)ABC → 株式会社ABC, ABC(株) → ABC株式会社: the form Yami records names in. */
+function expandLegalForm(value: string): string {
+  return value.normalize('NFKC')
+    .replace(/^\s*\(株\)\s*/, '株式会社').replace(/\s*\(株\)\s*$/, '株式会社')
+    .replace(/^\s*\(有\)\s*/, '有限会社').replace(/\s*\(有\)\s*$/, '有限会社')
+    .replace(/^\s*\(同\)\s*/, '合同会社').replace(/\s*\(同\)\s*$/, '合同会社')
+    .trim();
+}
+
+/** The part of 「28卒QAエンジニア / 株式会社L is B」 that names the company: the one with a legal form, else the whole. */
+function companyPart(value: string): string {
+  const parts = companyIdentityParts(value).slice(1).filter((part) => LEGAL_FORM.test(part));
+  const chosen = parts.sort((left, right) => left.length - right.length)[0] || value;
+  return expandLegalForm(chosen.replace(/\s*【[^】]*】\s*$/, ''));
+}
+
+/** What a pasted job link says about the company, for filling in a new company. Nothing here is saved by itself. */
+export function previewSource(html: string, inputUrl: string, analysis: RecruitmentAnalysis | null): SourcePreview {
+  const $ = load(html);
+  let host = '';
+  let path = '';
+  try { const url = new URL(inputUrl); host = url.hostname.toLowerCase(); path = url.pathname; } catch { /* treated as a company site */ }
+  const text = (value: string | undefined | null) => normalizeLine(value || '') || null;
+  if (host === 'job.mynavi.jp') {
+    const heading = text($('#companyHead h1').first().text());
+    return {
+      companyName: heading ? companyPart(heading) : null,
+      jobTitle: null,
+      industry: text($('.heading2 .category li').first().text()),
+      confidence: heading ? 'platform' : 'guess',
+    };
+  }
+  if (host === TALENTIO_HOST && TALENTIO_PAGE_PATH.test(path)) {
+    let jobTitle: string | null = null;
+    $('[data-react-class]').each((_index, node) => {
+      if (jobTitle || !/RecruitmentOpenPageView/.test($(node).attr('data-react-class') || '')) return;
+      try { const name = JSON.parse($(node).attr('data-react-props') || '{}')?.recruitmentOpenPage?.name; if (typeof name === 'string') jobTitle = text(name); } catch { /* unreadable */ }
+    });
+    const title = text($('title').first().text());
+    const company = title ? companyPart(title) : null;
+    return { companyName: company && company !== title ? company : null, jobTitle, industry: null, confidence: company && company !== title ? 'platform' : 'guess' };
+  }
+  if (host === HRMOS_HOST && analysis?.adapter === 'hrmos-job-v1') {
+    return {
+      companyName: analysis.detectedCompanyName ? companyPart(analysis.detectedCompanyName) : null,
+      jobTitle: text($('main h1, article h1, h1').first().text()),
+      industry: null,
+      confidence: analysis.detectedCompanyName ? 'platform' : 'guess',
+    };
+  }
+  const candidates = findIdentityCandidates($, 'official', inputUrl);
+  const named = candidates.find((candidate) => LEGAL_FORM.test(candidate.value)) || candidates[0];
+  const detected = analysis?.detectedCompanyName || named?.value || null;
+  return { companyName: detected ? companyPart(detected) : null, jobTitle: null, industry: null, confidence: 'guess' };
+}
