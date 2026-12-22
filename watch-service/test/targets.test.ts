@@ -840,3 +840,19 @@ test('changing a URL to an identity mismatch requires confirmation and preserves
     assert.equal(row.snapshot, oldSnapshot, 'confirming an unhealthy source still keeps the old snapshot intact');
   } finally { restore(); }
 });
+
+test('an official entry is announced after a definite closed state, not when the detector first recognises it', async () => {
+  const url = 'https://www.example.co.jp/recruit/';
+  const page = '<html><head><title>新卒採用 | 株式会社サンプル</title></head><body><main><h1>2028年卒 新卒採用</h1><section><h2>募集要項</h2><p>株式会社サンプルの新卒採用の応募資格、募集職種、初任給、勤務地、勤務時間、休日休暇、福利厚生について掲載しています。</p></section><a href="https://www.example.co.jp/recruit/2028/entry">エントリーはこちら</a></main></body></html>';
+  for (const [previous, health, expected] of [['needs_review', 'healthy', 0], ['unknown', 'healthy', 0], ['closed', 'identity_mismatch', 0], ['closed', 'healthy', 1], ['briefing', 'healthy', 1]] as const) {
+    const db = new MemoryD1();
+    const row = target({ company_name: '株式会社サンプル', source_type: 'official', url, normalized_url: url, snapshot: null, last_hash: null, snapshot_url: null, snapshot_source_type: null, health_status: health, entry_status: previous });
+    db.targets.set(row.id, row);
+    const restore = setFetchPage(() => new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    try {
+      await scheduled(envFor(db));
+      assert.equal(row.entry_status, 'open');
+      assert.equal([...db.events.values()].filter((event) => event.event_type === 'entry_open').length, expected, `${previous}/${health}`);
+    } finally { restore(); }
+  }
+});

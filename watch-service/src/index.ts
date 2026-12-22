@@ -444,14 +444,11 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
   const change = !baseline && !healthOnly ? compareSnapshots(target.snapshot, analysis) : null;
   const previousSnapshotHash = target.last_hash || (target.snapshot ? await sha256(target.snapshot) : null);
   let event = change && hash !== target.last_hash ? buildPendingEvent(target, fetchedUrl, hash, change, runId) : null;
-  if (!event && !healthOnly && officialEntry?.status === 'open' && target.entry_status && target.entry_status !== 'open') {
+  // Only a definite "not open yet" makes an open entry news. After needs_review/unknown, or a page that belonged to
+  // another company, the detector merely recognised what may have been open for months.
+  if (!event && !healthOnly && officialEntry?.status === 'open' && target.entry_status && target.health_status !== 'identity_mismatch') {
     const previousEntry = target.entry_status;
-    let shouldNotify = ['unknown', 'unavailable', 'reservation', 'briefing', 'closed', 'needs_review'].includes(previousEntry);
-    if (shouldNotify && (previousEntry === 'needs_review' || target.health_status === 'identity_mismatch')) {
-      const announced = await env.DB.prepare("SELECT id FROM watch_events WHERE watch_target_id=? AND event_type='entry_open' LIMIT 1").bind(target.id).first<{ id: string }>();
-      if (announced) shouldNotify = false;
-    }
-    if (shouldNotify) {
+    if (['unavailable', 'reservation', 'briefing', 'closed'].includes(previousEntry)) {
       const entryHash = await sha256(`${target.id}|official-entry|${previousEntry}|open|${now}`);
       event = {
         id: crypto.randomUUID(),
