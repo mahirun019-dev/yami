@@ -621,3 +621,52 @@ test('a MIXI post without a 募集内容 heading is still read, with its entry l
   assert.equal(result.valid, true);
   assert.equal(result.entry?.url, 'https://mixi-recruit.snar.jp/entry.aspx?entryid=abc');
 });
+
+test('entries that are closed, not open yet, or for other applicants never count as open', () => {
+  const at = 'https://a.example/recruit/';
+  const page = (body: string) => `<html><body><main><h1>2028年卒 新卒採用</h1>${body}</main></body></html>`;
+  const read = (body: string) => detectOfficialEntryStatus(page(body), at).status;
+  const entry = '<a href="https://form.example/entry">エントリー</a>';
+  assert.equal(read(entry), 'open');
+  // Closed, though the link is still there.
+  assert.equal(read(`<ul><li>2028年卒 エントリー受付は終了いたしました ${entry}</li></ul>`), 'closed');
+  assert.equal(read('<p>2028年卒のエントリーは締め切りました。</p>'), 'closed');
+  // Not open yet.
+  assert.equal(read(`<div>エントリー受付開始予定：2027年3月1日 ${entry}</div>`), 'unavailable');
+  assert.equal(read('<p>エントリーフォームは準備中です。</p>'), 'unavailable');
+  // A rule for later is not a closed entry.
+  assert.equal(read(`<p>定員に達し次第、受付を終了します。</p>${entry}`), 'open');
+  // Experienced hires, internships, last year's cohort.
+  assert.notEqual(read(`<section><h2>中途採用</h2>${entry}</section>`), 'open');
+  assert.notEqual(read('<a href="https://form.example/entry">キャリア採用 エントリー</a>'), 'open');
+  assert.notEqual(read('<a href="https://form.example/internship/entry">エントリー</a>'), 'open');
+  assert.notEqual(read(`<section><h2>2027年卒</h2>${entry}</section>`), 'open');
+  assert.notEqual(read('<a href="https://mypage.example/abc2026/">新卒採用ENTRY</a>'), 'open');
+  assert.equal(read(`<section><h2>新卒採用</h2>${entry}</section><section><h2>中途採用</h2><a href="https://form.example/career">エントリー</a></section>`), 'open');
+  assert.equal(read(`<section><h2>第二新卒・中途採用</h2>${entry}</section>`) === 'open', false);
+});
+
+test('an entry page that says it is closed overrules the link leading to it', () => {
+  const top = '<html><body><h1>2028年卒 新卒採用</h1><a href="/recruit/entry/">エントリー</a></body></html>';
+  const at = 'https://a.example/recruit/', sub = 'https://a.example/recruit/entry/';
+  const read = (body: string) => detectOfficialEntryStatus(top, at, [{ url: sub, html: `<html><body><h1>エントリー</h1>${body}</body></html>` }]).status;
+  assert.equal(read('<p>受付は終了しました。</p>'), 'closed');
+  assert.equal(read('<p>エントリー受付開始まで今しばらくお待ちください。</p>'), 'unavailable');
+  assert.equal(read('<form><input name="a"><input name="b"><input name="c"></form>'), 'open');
+  assert.equal(read('<p>デザイン職の募集は終了しました。</p><a href="https://form.example/entry">エントリーはこちらから</a>'), 'open');
+});
+
+test('cohorts and entry buttons are recognised in the ways companies write them', () => {
+  const at = 'https://a.example/recruit/';
+  for (const cohort of ['2028年3月卒業見込みの方', '28年卒の皆さんへ', '2028年4月入社', '2028 新卒採用', '2027年度卒業見込みの方', '2028年度 新卒採用']) {
+    assert.equal(detectOfficialEntryStatus(`<html><body><h1>${cohort}</h1><a href="https://form.example/entry">エントリー</a></body></html>`, at).status, 'open', cohort);
+  }
+  for (const label of ['2028年卒 エントリーはこちらから', 'マイナビからエントリー', '応募フォームへ', 'エントリーページへ >', '応募はこちら']) {
+    assert.equal(detectOfficialEntryStatus(`<html><body><h1>2028年卒</h1><a href="https://form.example/x">${label}</a></body></html>`, at).status, 'open', label);
+  }
+  for (const label of ['エントリーシートの書き方', '応募資格', 'エントリーから内定までの流れ', '応募方法について', '応募状況の確認']) {
+    assert.notEqual(detectOfficialEntryStatus(`<html><body><h1>2028年卒</h1><a href="https://form.example/x">${label}</a></body></html>`, at).status, 'open', label);
+  }
+  assert.equal(detectOfficialEntryStatus('<html><body><h1>2026年3月卒業の方</h1><a href="https://form.example/x">エントリー</a></body></html>', at).status, 'unavailable');
+  assert.equal(detectOfficialEntryStatus('<html><body><h1>新卒採用</h1><a href="https://axol.jp/zw/s/abc_28/entry/agreement">エントリー</a></body></html>', at).status, 'open');
+});

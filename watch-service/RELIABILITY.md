@@ -2,7 +2,8 @@
 
 ## Bounds and diagnostics
 
-- Cron remains `17 */6 * * *` (UTC); no separate scheduler or manual trigger is required.
+- Two cron runs, `17 */6 * * *` for MyNavi pages and `47 */6 * * *` for company sites (UTC). Workers Free allows 50 outgoing requests per invocation, so each half has its own allowance.
+- A run stops at 50 requests; the sources left over are deferred without touching their state. Extra pages (recruiting subpages, the entry form) are read only while every waiting source can still get its DNS, robots and page requests (`RunBudget.hasRoom`). One source uses at most 12 requests before its subpages are skipped.
 - Four sources run concurrently, as before. MIXI detail pages are read sequentially within a source.
 - A request has at most two attempts. A natural run shares at most three extra attempts across all sources.
 - DNS timeout: 5 seconds; robots timeout: 8 seconds; page/API timeout: 12 seconds, including response body reads.
@@ -29,6 +30,14 @@ A compatible, meaningful snapshot tied to the same URL/source type remains compa
 Manual health-only inspection does not consume a real content change. Normal checks persist unchanged/initial snapshots immediately. Actual changes retain the existing run-wide shared-platform filter before event generation. Uncompleted changes remain retryable against the old baseline.
 
 MyNavi continues to use its separate Entry state machine, identity checks and recommendation exclusion. `entry_status` is written only by verified healthy checks, so a fetch failure never erases the last verified state. After a transient failure, a stored `unavailable`/`reservation`/`closed`/`unknown` followed by `open` notifies once, so an opening during an outage is not lost. When the stored state is uncertain (`needs_review`) or the source is recovering from an identity mismatch, `open` notifies only if no `mynavi_entry_open` event has ever been recorded for that source, which keeps detector flicker from repeating an announcement.
+
+Company sites (`detectOfficialEntryStatus`):
+
+- When a subpage or the entry form could not be read (timeout, 5xx, no requests left), the result is `incomplete` and the stored state stands. A page that is gone or disallowed by robots counts as read.
+- `needs_review` after a definite not-open state keeps that state in `entry_signal` (`after:closed`), so a later opening is still announced. `needs_review` without it, or `unknown`, followed by `open` stays silent.
+- An opening is announced besides any other change found in the same check, and by the manual health check as well. Event and state are written in one batch.
+- Links under a heading, label or address for experienced hires, internships or a past cohort are ignored. A link whose own box, or whose target page, says it is closed or not open yet does not count as open; not open yet is `unavailable`.
+- An entry form is verified with HEAD, then GET when HEAD fails (axol.jp answers HEAD with 404). 401/403 means the page exists.
 
 ## Encoding, identity and address checks
 

@@ -100,6 +100,8 @@ type PendingCheck = {
   snapshotUrl: string;
   snapshotSourceType: SourceType;
   entryDetection?: MynaviEntryDetection;
+  /** The entry opened: told besides whatever else changed on the page. */
+  entryEvent?: PendingEvent | null;
 };
 
 type SourceInspection = {
@@ -256,6 +258,47 @@ function buildPendingEvent(target: TargetRow, fetchedUrl: string, hash: string, 
   };
 }
 
+const NOT_OPEN = ['unavailable', 'reservation', 'briefing', 'closed'];
+
+/** The last definite "not open yet", kept through checks that could not tell (`after:closed` in the signal). */
+function lastNotOpen(target: TargetRow): string | null {
+  const status = target.entry_status === 'needs_review' ? target.entry_signal?.match(/^after:(\w+)$/)?.[1] : target.entry_status;
+  return status && NOT_OPEN.includes(status) ? status : null;
+}
+
+/** What to store: nothing when a page it depends on was not read, so that the last known state stands. */
+function entryToStore(target: TargetRow, detection: MynaviEntryDetection | undefined): MynaviEntryDetection | undefined {
+  if (!detection) return undefined;
+  if (detection.incomplete) return target.entry_status ? undefined : { status: 'needs_review', url: null, signal: detection.signal };
+  const before = detection.status === 'needs_review' ? lastNotOpen(target) : null;
+  return before ? { ...detection, signal: `after:${before}` } : detection;
+}
+
+/** Only a definite "not open yet" makes an open entry news. After needs_review/unknown, or a page that belonged to
+ * another company, the detector merely recognised what may have been open for months. */
+async function officialEntryEvent(target: TargetRow, detection: MynaviEntryDetection | undefined, fetchedUrl: string, runId: string, now: string): Promise<PendingEvent | null> {
+  const before = lastNotOpen(target);
+  if (detection?.status !== 'open' || !before || target.health_status === 'identity_mismatch') return null;
+  const signal = detection.signal || 'open';
+  return {
+    id: crypto.randomUUID(),
+    type: 'entry_open',
+    title: titles.entry_open,
+    summary: '公式サイトでエントリー受付が確認されました。',
+    beforeExcerpt: before,
+    afterExcerpt: signal,
+    sourceUrl: detection.url || fetchedUrl,
+    contentHash: await sha256(`${target.id}|official-entry|${before}|open|${now}`),
+    change: { added: [], removed: [], normalizedAdded: [], normalizedRemoved: [], beforeExcerpt: before, afterExcerpt: signal, sectionLabel: 'エントリー', selector: 'official-entry', scope: 'company', sectionKey: 'company:official-entry', sharedChange: '' },
+    sharedCandidate: { targetId: target.id, companyId: target.company_id, host: new URL(fetchedUrl).hostname, selector: 'official-entry', sectionKey: 'company:official-entry', scope: 'company', text: '', runId },
+  };
+}
+
+function insertEvent(env: Env, target: TargetRow, event: PendingEvent, checkedAt: string, lease: string) {
+  return env.DB.prepare(`INSERT OR IGNORE INTO watch_events(id,company_id,company_name,watch_target_id,event_type,title,summary,before_excerpt,after_excerpt,detected_at,source_url,source_type,read,content_hash) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,0,? FROM watch_targets WHERE id=? AND lease_until=? AND enabled=1`)
+    .bind(event.id, target.company_id, target.company_name, target.id, event.type, event.title, event.summary, event.beforeExcerpt, event.afterExcerpt, checkedAt, event.sourceUrl, target.source_type, event.contentHash, target.id, lease);
+}
+
 function logCheck(check: PendingCheck, decision: string, _notificationDiff: unknown = null) {
   check.trace.log('source_complete', { decision, healthStatus: check.healthStatus, completed: !decision.endsWith('failed'), errorCode: decision.endsWith('failed') ? decision.replace(/-/g, '_').toUpperCase() : null });
 }
@@ -294,12 +337,13 @@ async function finalizeCheck(env: Env, check: PendingCheck, sharedChanges: Set<s
   let notificationDiff: unknown = null;
   try { await recordHealthTransition(env, check.target, check.healthStatus, check.healthDetail, check.detectedCompanyName, check.checkedAt); }
   catch { check.trace.log('source_stage', { errorCode: 'SOURCE_HEALTH_EVENT_WRITE_FAILED' }); }
-  if (event && !shared) {
+  const news = [...(event && !shared ? [event] : []), ...(check.entryEvent ? [check.entryEvent] : [])];
+  if (news.length) {
     try {
-      const inserted = await env.DB.prepare(`INSERT OR IGNORE INTO watch_events(id,company_id,company_name,watch_target_id,event_type,title,summary,before_excerpt,after_excerpt,detected_at,source_url,source_type,read,content_hash) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,0,? FROM watch_targets WHERE id=? AND lease_until=? AND enabled=1`)
-        .bind(event.id, check.target.company_id, check.target.company_name, check.target.id, event.type, event.title, event.summary, event.beforeExcerpt, event.afterExcerpt, check.checkedAt, event.sourceUrl, check.target.source_type, event.contentHash, check.target.id, check.lease).run();
-      if (!inserted.meta.changes) decision = 'notification-deduplicated';
-      else notificationDiff = { type: event.type };
+      // Together, so that a retry after a failed write cannot repeat one of them.
+      const inserted = await env.DB.batch(news.map((item) => insertEvent(env, check.target, item, check.checkedAt, check.lease)));
+      if (!inserted.some((result) => result.meta.changes)) decision = 'notification-deduplicated';
+      else { decision = 'notification'; notificationDiff = { types: news.map((item) => item.type) }; }
     } catch {
       await env.DB.prepare("UPDATE watch_targets SET status='error',last_checked_at=?,last_http_status=?,last_error='EVENT_WRITE_FAILED',lease_until=NULL,updated_at=? WHERE id=? AND lease_until=? AND enabled=1")
         .bind(check.checkedAt, check.status, check.checkedAt, check.target.id, check.lease).run();
@@ -397,6 +441,7 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
   }
   trace.log('source_start');
   const inspection = await inspectSource(target, trace);
+  if (trace.budget.waiting > 0) trace.budget.waiting -= 1;
   if (!('analysis' in inspection) || inspection.healthStatus !== 'healthy') {
     if ('internal' in inspection && inspection.internal) {
       await env.DB.prepare("UPDATE watch_targets SET status=?,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1")
@@ -444,31 +489,17 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
   const change = !baseline && !healthOnly ? compareSnapshots(target.snapshot, analysis) : null;
   const previousSnapshotHash = target.last_hash || (target.snapshot ? await sha256(target.snapshot) : null);
   let event = change && hash !== target.last_hash ? buildPendingEvent(target, fetchedUrl, hash, change, runId) : null;
-  // Only a definite "not open yet" makes an open entry news. After needs_review/unknown, or a page that belonged to
-  // another company, the detector merely recognised what may have been open for months.
-  if (!event && !healthOnly && officialEntry?.status === 'open' && target.entry_status && target.health_status !== 'identity_mismatch') {
-    const previousEntry = target.entry_status;
-    if (['unavailable', 'reservation', 'briefing', 'closed'].includes(previousEntry)) {
-      const entryHash = await sha256(`${target.id}|official-entry|${previousEntry}|open|${now}`);
-      event = {
-        id: crypto.randomUUID(),
-        type: 'entry_open',
-        title: titles.entry_open,
-        summary: '公式サイトでエントリー受付が確認されました。',
-        beforeExcerpt: previousEntry,
-        afterExcerpt: officialEntry.signal || 'open',
-        sourceUrl: officialEntry.url || fetchedUrl,
-        contentHash: entryHash,
-        change: { added: [], removed: [], normalizedAdded: [], normalizedRemoved: [], beforeExcerpt: previousEntry, afterExcerpt: officialEntry.signal || 'open', sectionLabel: 'エントリー', selector: 'official-entry', scope: 'company', sectionKey: 'company:official-entry', sharedChange: '' },
-        sharedCandidate: { targetId: target.id, companyId: target.company_id, host: new URL(fetchedUrl).hostname, selector: 'official-entry', sectionKey: 'company:official-entry', scope: 'company', text: '', runId },
-      };
-    }
-  }
+  const entryEvent = await officialEntryEvent(target, officialEntry, fetchedUrl, runId, now);
+  // The page's own wording of the same news.
+  if (entryEvent && event?.type === 'entry_open') event = null;
+  officialEntry = entryToStore(target, officialEntry);
   // A health-only inspection must not consume a real change before a business check.
   if (healthOnly && !baseline) {
     if (officialEntry) {
-      await env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,entry_status=?,entry_status_changed_at=CASE WHEN entry_status IS NULL OR entry_status<>? THEN ? ELSE entry_status_changed_at END,entry_last_checked_at=?,entry_url=?,entry_signal=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1")
-        .bind(now, officialEntry.status, officialEntry.status, now, now, officialEntry.url, officialEntry.signal, target.id, lease).run();
+      // Storing the new state uses the opening up, so it is told here (「检查全部」 used to swallow it).
+      const update = env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,entry_status=?,entry_status_changed_at=CASE WHEN entry_status IS NULL OR entry_status<>? THEN ? ELSE entry_status_changed_at END,entry_last_checked_at=?,entry_url=?,entry_signal=?,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1")
+        .bind(now, officialEntry.status, officialEntry.status, now, now, officialEntry.url, officialEntry.signal, target.id, lease);
+      await env.DB.batch(entryEvent ? [insertEvent(env, target, entryEvent, now, lease), update] : [update]);
     } else {
       await env.DB.prepare("UPDATE watch_targets SET status='active',health_status='healthy',health_checked_at=?,health_detail=NULL,last_error=NULL,transient_failure_count=0,health_failure_run_id=NULL,health_alerted_at=NULL,lease_until=NULL WHERE id=? AND lease_until=? AND enabled=1").bind(now, target.id, lease).run();
     }
@@ -476,7 +507,7 @@ export async function checkTarget(env: Env, target: TargetRow, claimedLease?: st
     return;
   }
   trace.log('source_stage', { decision: baseline ? 'initialize-baseline' : event ? 'change-detected' : 'unchanged' });
-  const check: PendingCheck = { trace, target, lease, checkedAt: now, status: httpStatus, fetchedUrl, analysis, snapshot, hash, previousSnapshotHash, baseline, event, runId, healthStatus, healthDetail: healthStatus === 'source_changed' ? 'SOURCE_STRUCTURE_CHANGED' : null, detectedCompanyName, snapshotUrl: target.normalized_url, snapshotSourceType: target.source_type, entryDetection: officialEntry };
+  const check: PendingCheck = { trace, target, lease, checkedAt: now, status: httpStatus, fetchedUrl, analysis, snapshot, hash, previousSnapshotHash, baseline, event, runId, healthStatus, healthDetail: healthStatus === 'source_changed' ? 'SOURCE_STRUCTURE_CHANGED' : null, detectedCompanyName, snapshotUrl: target.normalized_url, snapshotSourceType: target.source_type, entryDetection: officialEntry, entryEvent };
   if (batch && event) batch.push(check);
   else await finalizeCheck(env, check, new Set());
 }
@@ -493,11 +524,17 @@ async function queueTargetCheck(env: Env, ctx: ExecutionContext, target: TargetR
   return true;
 }
 
-export async function scheduled(env: Env) {
-  const rows = await env.DB.prepare("SELECT * FROM watch_targets WHERE enabled=1 ORDER BY COALESCE(last_checked_at,'') ASC").all<TargetRow>();
+/** MyNavi pages and company sites are checked in two runs half an hour apart: each run has its own allowance of requests. */
+export const MYNAVI_CRON = '17 */6 * * *';
+export const SITES_CRON = '47 */6 * * *';
+
+export async function scheduled(env: Env, cron?: string) {
+  const stored = await env.DB.prepare("SELECT * FROM watch_targets WHERE enabled=1 ORDER BY COALESCE(last_checked_at,'') ASC").all<TargetRow>();
+  const rows = { results: stored.results.filter((target) => cron === MYNAVI_CRON ? target.source_type === 'mynavi' : cron === SITES_CRON ? target.source_type !== 'mynavi' : true) };
   const runId = crypto.randomUUID();
   const started = Date.now();
   const budget = runBudget();
+  budget.waiting = rows.results.length;
   let completed = 0; let failed = 0; let processed = 0;
   console.info({ event: 'watch_run_start', runId, sources: rows.results.length });
   const batch: PendingCheck[] = [];
@@ -561,10 +598,14 @@ async function readOnlyHealthAudit(env: Env) {
 }
 
 async function runManualHealthChecks(env: Env, targets: TargetRow[], leases: Map<string, string>) {
+  // One run, one allowance: the sources share DNS and robots answers as in a scheduled run.
+  const runId = crypto.randomUUID();
+  const budget = runBudget();
+  budget.waiting = targets.length;
   for (let index = 0; index < targets.length; index += 3) {
     await Promise.all(targets.slice(index, index + 3).map((target) => {
       const lease = leases.get(target.id);
-      return lease ? checkTarget(env, target, lease, undefined, crypto.randomUUID(), true) : Promise.resolve();
+      return lease ? checkTarget(env, target, lease, undefined, runId, true, new SourceTrace(target, runId, budget)) : Promise.resolve();
     }));
   }
 }
@@ -576,7 +617,7 @@ function sourceHealthPayload(inspection: Awaited<ReturnType<typeof inspectSource
 }
 
 export default {
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) { ctx.waitUntil(scheduled(env)); },
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { ctx.waitUntil(scheduled(env, event.cron)); },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const origin = request.headers.get('origin') || '';
@@ -648,6 +689,7 @@ export default {
       if (healthy && 'html' in inspected && 'analysis' in inspected && sourceType === 'official') {
         try { initialEntry = inspected.analysis.entry ?? await inspectOfficialEntryStatus(inspected.html, inspected.fetchedUrl, new SourceTrace({ id, company_id: body.companyId, source_type: sourceType }, crypto.randomUUID())); }
         catch { initialEntry = { status: 'needs_review', url: null, signal: 'DETECTOR_ERROR' }; }
+        if (initialEntry.incomplete) initialEntry = { status: 'needs_review', url: null, signal: initialEntry.signal };
       }
       const inserted = await env.DB.prepare("INSERT OR IGNORE INTO watch_targets(id,company_id,company_name,source_type,label,url,normalized_url,enabled,created_at,updated_at,status,last_checked_at,last_success_at,last_http_status,last_hash,last_error,snapshot,snapshot_url,snapshot_source_type,health_status,health_checked_at,health_detail,detected_company_name,entry_status,entry_status_changed_at,entry_last_checked_at,entry_url,entry_signal) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(id, body.companyId, body.companyName, sourceType, (body.label || '').trim(), normalized, normalized, now, now, healthy ? 'active' : 'error', now, healthy ? now : null, inspected.httpStatus, healthy && 'analysis' in inspected ? inspected.hash : null, healthy ? null : inspected.healthDetail, healthy && 'analysis' in inspected ? inspected.snapshot : null, healthy ? normalized : null, healthy ? sourceType : null, inspected.healthStatus, now, inspected.healthDetail, inspected.detectedCompanyName, initialEntry?.status ?? null, initialEntry ? now : null, initialEntry ? now : null, initialEntry?.url ?? null, initialEntry?.signal ?? null).run();
@@ -689,6 +731,7 @@ export default {
           if (verified && sourceType === 'official') {
             try { updatedEntry = verified.analysis.entry ?? await inspectOfficialEntryStatus(verified.html, verified.fetchedUrl, new SourceTrace({ id, company_id: current.company_id, source_type: sourceType }, crypto.randomUUID())); }
             catch { updatedEntry = { status: 'needs_review', url: null, signal: 'DETECTOR_ERROR' }; }
+            if (updatedEntry.incomplete) updatedEntry = { status: 'needs_review', url: null, signal: updatedEntry.signal };
           }
           try { await recordHealthTransition(env, current, inspected.healthStatus, inspected.healthDetail, inspected.detectedCompanyName, now); }
           catch { console.error({ event: 'SOURCE_HEALTH_EVENT_WRITE_FAILED', sourceId: current.id, stage: 'notification' }); }

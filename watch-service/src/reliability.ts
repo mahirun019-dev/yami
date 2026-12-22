@@ -17,9 +17,18 @@ export function checkError(error: unknown, stage: CheckStage = 'fetch'): CheckEr
 export type RunBudget = {
   deadline: number; retriesLeft: number; requests: number; retries: number;
   dns: Map<string, Promise<void>>; robots: Map<string, Promise<string | null>>;
+  /** Sources of this run whose own page has not been read yet. */
+  waiting: number;
+  /** Whether an extra page may be read: every waiting source must still get its DNS, robots and page requests. */
+  hasRoom(): boolean;
 };
+/** Workers Free allows 50 outgoing requests per invocation; two are kept back for a retry. */
+export const MAX_RUN_REQUESTS = 48;
 export function runBudget(durationMs = 90_000, retries = 3): RunBudget {
-  return { deadline: Date.now() + durationMs, retriesLeft: retries, requests: 0, retries: 0, dns: new Map(), robots: new Map() };
+  return {
+    deadline: Date.now() + durationMs, retriesLeft: retries, requests: 0, retries: 0, dns: new Map(), robots: new Map(), waiting: 0,
+    hasRoom() { return this.requests + this.waiting * 3 + 3 <= MAX_RUN_REQUESTS; },
+  };
 }
 export class SourceTrace {
   readonly started = Date.now();
@@ -64,7 +73,8 @@ export const REQUEST_TIMEOUT_MS = 12_000;
 export async function requestText(url: string | URL, init: RequestInit, trace: SourceTrace, kind: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<{ response: Response; text: string }> {
   for (let attempt = 0; attempt < MAX_REQUEST_ATTEMPTS; attempt++) {
     const remaining = trace.deadline - Date.now();
-    if (remaining < 100) throw new CheckError('CHECK_BUDGET_EXHAUSTED');
+    // Out of time, or one request short of what the platform refuses: leave the source for the next run instead of calling it broken.
+    if (remaining < 100 || trace.budget.requests >= MAX_RUN_REQUESTS + 2) throw new CheckError('CHECK_BUDGET_EXHAUSTED');
     const controller = new AbortController();
     const started = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;

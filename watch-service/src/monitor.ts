@@ -1,7 +1,7 @@
 import { load, type CheerioAPI } from "cheerio";
 import robotsParser from "robots-parser";
 import type { EventType, MynaviEntryStatus, SourceHealthStatus, SourceType } from "./types";
-import { CheckError, SourceTrace, requestText } from './reliability';
+import { CheckError, SourceTrace, checkError, requestText } from './reliability';
 
 const RECRUITMENT = /(エントリー|プレエントリー|応募|募集|新卒|採用|説明会|セミナー|予約|インターン|オープン[・\s-]?カンパニー|ES|エントリーシート|提出|締切|適性検査|Web\s*テスト|面接|選考|受付開始|受付終了)/i;
 const HIGH_CONFIDENCE_RECRUITMENT = /(募集(?:を)?終了|受付終了|エントリー受付中|応募受付中|説明会受付中|予約受付中|採用予定|募集要項|新卒採用|採用情報|募集職種|採用スケジュール)/i;
@@ -21,7 +21,11 @@ const HRMOS_HOST = 'hrmos.co';
 const TALENTIO_HOST = 'open.talentio.com';
 const TALENTIO_PAGE_PATH = /^\/r\/\d+\/c\/[^/]+\/pages\/\d+\/?$/;
 
-export type MynaviEntryDetection = { status: MynaviEntryStatus; url: string | null; signal: string | null };
+export type MynaviEntryDetection = {
+  status: MynaviEntryStatus; url: string | null; signal: string | null;
+  /** A page this answer depends on could not be read this time (timeout, server error, request budget): not evidence of anything. */
+  incomplete?: boolean;
+};
 
 const MYNAVI_ENTRY_OPEN_LABEL = /^(?:エントリー|エントリーする|エントリー受付中|エントリーはこちら|応募する)$/;
 const MYNAVI_ENTRY_RESERVATION_LABEL = /^(?:(?:\d{1,2}(?:月|\/)\d{1,2}日?)?エントリー予約|エントリー予約(?:はこちら|受付中|する)?)$/;
@@ -112,17 +116,26 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
 }
 
 const OFFICIAL_FORMAL_ENTRY_LABEL = /(?:^|\b)(?:entry|apply(?:\s+now)?)(?:\b|$)|^(?:本)?エントリー(?:する|はこちら|受付中|フォーム)?$|^(?:新卒)?応募(?:する|はこちら|フォーム)?$|採用エントリー(?:受付開始|受付中|はこちら)?/i;
+// Longer button texts: 「2028年卒 エントリーはこちらから」「マイナビからエントリー」「応募フォームへ」. What merely explains entering is not a button.
+const OFFICIAL_LOOSE_ENTRY_LABEL = /(?:エントリー|応募)(?:する|は|受付中|フォーム|ページ|サイト|へ|$)/;
+const OFFICIAL_NOT_ENTRY_LABEL = /シート|方法|流れ|フロー|資格|条件|要項|書類|締め?切|期限|期間|について|とは|前に|状況|確認|個人情報|応募者|FAQ|Q&A|質問|社員|ブログ|結果|数/i;
 const OFFICIAL_RESERVATION_LABEL = /(?:プレエントリー|エントリー予約|先行エントリー|事前登録|pre[\s-]?entry)/i;
 const OFFICIAL_BRIEFING_LABEL = /(?:会社説明会|説明会(?:参加|予約|受付|申込|申し込み|はこちら)?|セミナー(?:予約|受付|申込|参加)?|オープン[・\s-]?カンパニー)/i;
-const OFFICIAL_CLOSED_LABEL = /(?:エントリー受付終了|エントリー終了|応募受付終了|募集(?:を)?終了|受付(?:を)?終了(?:しました)?|今年度の?(?:募集|採用|エントリー)は終了)/i;
+const OFFICIAL_CLOSED_LABEL = /(?:エントリー|応募|募集|受付|採用|選考)(?:受付)?(?:は|を|が)?(?:全て|すべて)?(?:終了|締め?切(?:りました|らせていただきました|り(?:ました)?$))/i;
+// 「定員に達し次第、受付を終了します」: a rule for later, not a closed entry.
+const OFFICIAL_CLOSED_CONDITION = /次第|場合|ことが|予定|までに?$|終了(?:します|いたします|致します|日|時|後|時期|時間)/;
+const OFFICIAL_FUTURE_LABEL = /(?:エントリー|応募|募集|受付|マイページ|公開|オープン).{0,16}(?:開始予定|公開予定|オープン予定|開始まで|準備中|開始前)|(?:近日|まもなく).{0,8}(?:公開|開始|オープン|受付)|coming\s*soon/i;
+// Entries for others: experienced hires, internships, part-timers.
+const OFFICIAL_OTHER_AUDIENCE = /中途|キャリア採用|経験者|社会人|第二新卒|既卒|アルバイト|パート(?:タイム|採用|社員)|契約社員|障が?[いい碍害]者?|インターン|mid[\s-]?career|experienced|internship/i;
+const OFFICIAL_OTHER_AUDIENCE_PATH = /\/(?:[^/]*[-_])?(?:mid[-_]?career|chuto|chuuto|tyuto|experienced?|internships?|part[-_]?time|arbeit|baito)(?:[-_./]|$)/i;
 const OFFICIAL_GUIDELINE_LABEL = /(?:募集要項|採用情報|募集職種|採用データ|選考フロー|recruit(?:ing|ment)?|guideline|requirement)/i;
 const OFFICIAL_SUBPAGE_PATH = /(?:\/(?:recruit(?:ing|ment)?|guideline|requirements?|entry|newgrad(?:s|uate)?|fresh(?:ers)?|jobs?|seminar|briefing|2028)(?:\/|$|\.)|募集要項|採用情報)/i;
 const OFFICIAL_NON_HTML_EXT = /\.(?:pdf|docx?|xlsx?|pptx?|zip|png|jpe?g|gif|svg|webp|mp4|mov|ico)(?:$|\?)/i;
 const OFFICIAL_LOGIN_PATH = /(?:\/login|\/signin|\/mypage\/login|member-login|\/auth\/)/i;
 
-/** A graduation year as links write it: MyNavi's `/28/`, or `newgrad2028` in a form's address. */
+/** A graduation year as links write it: MyNavi's `/28/`, `newgrad2028`, i-web's `/nssol2028/`, axol's `/fujisoft_28/`. */
 function cohortUrl(year: number): string {
-  return `job\\.mynavi\\.jp\\/${String(year).slice(-2)}\\/|(?:new[-_]?grads?|graduates?|fresh(?:ers)?|shinsotsu|saiyo)[-_]?${year}(?!\\d)`;
+  return `job\\.mynavi\\.jp\\/${String(year).slice(-2)}\\/|(?:new[-_]?grads?|graduates?|fresh(?:ers)?|shinsotsu|saiyo)[-_]?${year}(?!\\d)|\\/[^\\/\\s]*[a-z_-]${year}(?=[\\/?]|$|\\s)|axol\\.jp\\/\\S*_${String(year).slice(-2)}(?=[\\/?]|$|\\s)`;
 }
 
 /** A sign-in page, unless its address is the application's own entry step (`/2028/applicant/login/baitai-entry/…`). */
@@ -130,16 +143,22 @@ function isLoginOnly(pathname: string): boolean {
   return OFFICIAL_LOGIN_PATH.test(pathname) && !/(?:entry|apply)(?:\/|$)/i.test(pathname);
 }
 
+/** The ways a page writes who it recruits: 2028年卒, 2028年度, 2028年3月卒業見込み, 2028 年 4 月入社, 2028新卒. */
+function cohortText(year: number): string {
+  return `${year}\\s*年?\\s*(?:度|卒|春|入社|新卒|(?:[1-9]|1[0-2])\\s*月\\s*(?:に|末)?\\s*(?:ご?卒業|卒|修了|入社))`;
+}
+
 function targetYearPattern(year: number): RegExp {
   const short = String(year).slice(-2);
-  return new RegExp(`(?:${year}年?(?:度|卒|春|入社)|${short}卒|\\/${year}(?:\\/|$|\\b)|${cohortUrl(year)})`, 'i');
+  // 2028年3月卒業, 28年卒, 2028年4月入社, 2028 新卒採用; and 2027年度卒業, which is March 2028.
+  return new RegExp(`(?:${cohortText(year)}|(?<!\\d)${short}\\s*年?\\s*卒|${year - 1}年度\\s*(?:に|末)?\\s*(?:ご?卒業|修了)|\\/${year}(?:\\/|$|\\b)|${cohortUrl(year)})`, 'i');
 }
 
 function pastYearsPattern(year: number): RegExp {
   const years = [year - 3, year - 2, year - 1];
   const parts = years.flatMap((y) => {
     const s = String(y).slice(-2);
-    return [`${y}年?(?:度|卒|春|入社)`, `${s}卒`, `\\/${y}(?:\\/|$)`, cohortUrl(y)];
+    return [cohortText(y), `(?<!\\d)${s}\\s*年?\\s*卒`, `\\/${y}(?:\\/|$)`, cohortUrl(y)];
   });
   return new RegExp(`(?:${parts.join('|')})`, 'i');
 }
@@ -160,6 +179,55 @@ function officialActionHref($: CheerioAPI, node: any, pageUrl: string): string |
     resolved.hash = '';
     return resolved.toString();
   } catch { return null; }
+}
+
+/** The headings a link stands under, nearest first: a plain 「エントリー」 below 「中途採用」 or 「2027年卒」 is not this year's. */
+function headingsOver($: CheerioAPI, node: any): string[] {
+  const found: string[] = [];
+  let current = $(node);
+  for (let depth = 0; depth < 6 && current.length && !current.is('body,main'); depth += 1) {
+    const own = current.prevAll('h1,h2,h3,h4,h5,h6,dt').first();
+    const text = normalizeLine(own.text());
+    if (text && text.length <= 80) found.push(text);
+    current = current.parent();
+  }
+  return found;
+}
+
+/** Whether the link belongs to other applicants, by its label and address, else by the nearest heading that says so. */
+function isForOthers($: CheerioAPI, node: any, label: string, href: string, targetYear: number): boolean {
+  const target = targetYearPattern(targetYear);
+  const forNewGraduates = (text: string) => target.test(text) || /新卒(?!以外)/.test(text.replace(/第二新卒/g, ''));
+  let path = '';
+  try { path = new URL(href).pathname; } catch { /* the label decides */ }
+  if (OFFICIAL_OTHER_AUDIENCE.test(label) && !forNewGraduates(label)) return true;
+  if (OFFICIAL_OTHER_AUDIENCE_PATH.test(path) && !forNewGraduates(label)) return true;
+  if (forNewGraduates(label) || target.test(href)) return false;
+  for (const heading of headingsOver($, node)) {
+    if (forNewGraduates(heading)) return isPastYearOnly(heading, targetYear);
+    if (isPastYearOnly(heading, targetYear) || OFFICIAL_OTHER_AUDIENCE.test(heading)) return true;
+  }
+  return false;
+}
+
+function isEntryLabel(label: string): boolean {
+  if (OFFICIAL_FORMAL_ENTRY_LABEL.test(label)) return true;
+  return label.length <= 30 && OFFICIAL_LOOSE_ENTRY_LABEL.test(label.replace(/[\s>›»→▶︎]+$/u, '')) && !OFFICIAL_NOT_ENTRY_LABEL.test(label);
+}
+
+/** What the few words around a link say about it: the smallest list item, row or box holding it. */
+function entryNotice($: CheerioAPI, node: any): 'closed' | 'future' | null {
+  const label = normalizeLine($(node).text());
+  const box = $(node).closest('li,tr,dl,section,article,div,p');
+  const around = box.length ? normalizeLine(box.text()) : label;
+  // A box with several links, or long prose, speaks about more than this one.
+  const text = around.length <= 160 && box.find('a[href]').length <= 1 ? around : label;
+  if (isClosedNotice(text)) return 'closed';
+  return OFFICIAL_FUTURE_LABEL.test(text) ? 'future' : null;
+}
+
+function isClosedNotice(text: string): boolean {
+  return OFFICIAL_CLOSED_LABEL.test(text) && !OFFICIAL_CLOSED_CONDITION.test(text) && !/説明会|セミナー|インターン|オープン[・\s-]?カンパニー/.test(text);
 }
 
 export function findOfficialRecruitmentSubpages(html: string, inputUrl: string): string[] {
@@ -199,6 +267,10 @@ export function findOfficialRecruitmentSubpages(html: string, inputUrl: string):
   return scored.sort((a, b) => b.score - a.score).slice(0, 2).map((item) => item.url);
 }
 
+function sameAddress(url: string): string {
+  try { return normalizeUrl(url).replace(/\/$/, ''); } catch { return url; }
+}
+
 type OfficialActionCandidate = { url: string; label: string; score: number; hasTargetYear: boolean };
 
 /**
@@ -222,6 +294,9 @@ export function detectOfficialEntryStatus(
   let siteHasBriefing = false;
   let targetYearClosedSignal: string | null = null;
   let genericClosedSignal: string | null = null;
+  let futureSignal: string | null = null;
+  // An entry page that was read, says it is closed or not open yet, and offers no form of its own.
+  const readNotices = new Map<string, 'closed' | 'future'>();
 
   const formalEntries: OfficialActionCandidate[] = [];
   const reservations: OfficialActionCandidate[] = [];
@@ -241,13 +316,21 @@ export function detectOfficialEntryStatus(
     if (OFFICIAL_GUIDELINE_LABEL.test(pageText)) siteHasGuidelines = true;
     if (OFFICIAL_BRIEFING_LABEL.test(pageText)) siteHasBriefing = true;
 
+    let pageClosed: string | null = null;
+    let pageFuture: string | null = null;
+    const formalBefore = formalEntries.length;
     // Check explicit closed announcements (scoped to target year or non-past lines).
     $('p,li,h1,h2,h3,h4,dd,td,span,div').each((_idx, node) => {
       const $node = $(node);
       if ($node.children('p,li,div,section,article,table').length) return;
       const text = normalizeLine($node.text());
-      if (!text || text.length > 140 || !OFFICIAL_CLOSED_LABEL.test(text)) return;
-      if (isPastYearOnly(text, targetYear)) return;
+      if (!text || text.length > 140) return;
+      const closed = isClosedNotice(text);
+      if (!closed && !OFFICIAL_FUTURE_LABEL.test(text)) return;
+      if (isPastYearOnly(text, targetYear) || (OFFICIAL_OTHER_AUDIENCE.test(text) && !targetRe.test(text))) return;
+      if (isForOthers($, node, '', '', targetYear)) return;
+      if (!closed) { pageFuture ||= text.slice(0, 60); return; }
+      pageClosed ||= text.slice(0, 60);
       if (targetRe.test(text)) targetYearClosedSignal ||= text.slice(0, 60);
       else if (pageHasTarget && !pageHasPast) genericClosedSignal ||= text.slice(0, 60);
     });
@@ -265,6 +348,7 @@ export function detectOfficialEntryStatus(
       if (/ログイン|ログアウト|マイページ|個人情報|プライバシー|お問い合わせ/.test(label)) return;
       const context = `${label} ${href}`;
       if (isPastYearOnly(context, targetYear)) return;
+      if (isForOthers($, node, label, href, targetYear)) return;
       const linkHasTarget = targetRe.test(context);
       const isExternal = (() => {
         try { return new URL(href).origin !== new URL(page.url).origin; } catch { return false; }
@@ -275,11 +359,14 @@ export function detectOfficialEntryStatus(
         reservations.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
         return;
       }
-      if (OFFICIAL_BRIEFING_LABEL.test(label) && !OFFICIAL_FORMAL_ENTRY_LABEL.test(label)) {
+      if (OFFICIAL_BRIEFING_LABEL.test(label) && !isEntryLabel(label)) {
         briefings.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
         return;
       }
-      if (OFFICIAL_FORMAL_ENTRY_LABEL.test(label)) {
+      if (isEntryLabel(label)) {
+        const notice = entryNotice($, node);
+        if (notice === 'closed') { targetYearClosedSignal ||= label.slice(0, 60); return; }
+        if (notice === 'future') { futureSignal ||= label.slice(0, 60); return; }
         let score = 0;
         if (isExternal && isEntryPath) score += 6;
         else if (isEntryPath) score += 4;
@@ -289,10 +376,17 @@ export function detectOfficialEntryStatus(
         formalEntries.push({ url: href, label, score, hasTargetYear: linkHasTarget });
       }
     });
+    if (pageFuture) futureSignal ||= pageFuture;
+    // Its own menu links back to itself; those are not a form.
+    const ownEntries = formalEntries.slice(formalBefore).filter((entry) => sameAddress(entry.url) !== sameAddress(page.url));
+    const hasForm = $('form').toArray().some((form) => $(form).find('input,select,textarea').length >= 3);
+    if (pageIndex > 0 && !ownEntries.length && !hasForm && (pageClosed || pageFuture)) readNotices.set(sameAddress(page.url), pageClosed ? 'closed' : 'future');
   }
 
   const sortBest = (list: OfficialActionCandidate[]) => [...list].sort((a, b) => b.score - a.score);
-  const bestEntry = sortBest(formalEntries)[0];
+  const usable = formalEntries.filter((entry) => !readNotices.has(sameAddress(entry.url)));
+  const bestEntry = sortBest(usable)[0];
+  if (!bestEntry && formalEntries.length && [...readNotices.values()].includes('closed')) targetYearClosedSignal ||= '受付終了';
   const bestReservation = sortBest(reservations)[0];
   const bestBriefing = sortBest(briefings)[0];
 
@@ -329,6 +423,11 @@ export function detectOfficialEntryStatus(
     return { status: 'closed', url: null, signal: `${yearTag} · ${genericClosedSignal}` };
   }
 
+  // This year's recruiting is announced, its entry is not open yet.
+  if (futureSignal && siteHasTargetYear) {
+    return { status: 'unavailable', url: null, signal: `${yearTag} · ${futureSignal}` };
+  }
+
   // Past cohort only (e.g. 2027年卒) with no 2028 information yet.
   if (siteHasPastYear && !siteHasTargetYear) {
     return { status: 'unavailable', url: null, signal: `${targetYear - 1}年卒以前の情報のみ` };
@@ -338,7 +437,8 @@ export function detectOfficialEntryStatus(
   return { status: 'needs_review', url: null, signal: null };
 }
 
-export async function verifyOfficialEntryUrl(entryUrl: string, trace: SourceTrace): Promise<boolean> {
+/** `null`: not known this time (timeout, server error). A site that turns robots away (401/403/429) still has the page. */
+export async function verifyOfficialEntryUrl(entryUrl: string, trace: SourceTrace): Promise<boolean | null> {
   let normalized: string;
   try { normalized = normalizeUrl(entryUrl); } catch { return false; }
   const parsed = new URL(normalized);
@@ -350,20 +450,31 @@ export async function verifyOfficialEntryUrl(entryUrl: string, trace: SourceTrac
       redirect: 'manual',
       headers: { 'user-agent': CRAWLER_USER_AGENT, accept: 'text/html,*/*;q=0.8' },
     }, trace, 'page', 8_000);
-    if (head.response.status >= 200 && head.response.status < 400) return true;
-    if (head.response.status === 405 || head.response.status === 501) {
+    const known = (status: number) => (status >= 200 && status < 400) || [401, 403].includes(status) ? true : status >= 500 ? null : false;
+    if (known(head.response.status)) return true;
+    // Some form hosts answer HEAD with an error although the page opens (axol.jp: 404).
+    if (head.response.status < 500) {
       const get = await requestText(normalized, {
         method: 'GET',
         redirect: 'manual',
         headers: { 'user-agent': CRAWLER_USER_AGENT, accept: 'text/html,*/*;q=0.8' },
       }, trace, 'page', 8_000);
-      return get.response.status >= 200 && get.response.status < 400;
+      return known(get.response.status);
     }
-    return false;
-  } catch {
-    return false;
+    return null;
+  } catch (error) {
+    return isTemporary(error) ? null : false;
   }
 }
+
+/** The page may well be there and say something: only the reading failed. */
+function isTemporary(error: unknown): boolean {
+  const failure = checkError(error);
+  return failure.transient || ['CHECK_BUDGET_EXHAUSTED', 'CHECK_FAILED'].includes(failure.code);
+}
+
+/** Main page, two subpages and the entry form, each with its host's DNS and robots lookups. */
+const MAX_SOURCE_REQUESTS = 12;
 
 export async function inspectOfficialEntryStatus(
   html: string,
@@ -374,19 +485,22 @@ export async function inspectOfficialEntryStatus(
   const fetchedUrls = new Set<string>([(() => { try { return normalizeUrl(inputUrl); } catch { return inputUrl; } })()]);
   const subpages: Array<{ url: string; html: string }> = [];
   let detection = detectOfficialEntryStatus(html, inputUrl, [], targetYear);
+  let unread = false;
 
   // Follow up to 2 same-origin recruitment subpages when the main page alone doesn't confirm open 2028 entry + guidelines.
   const needsSubpage = detection.status !== 'open' || !(detection.signal || '').includes('募集要項');
   if (needsSubpage) {
     const candidates = findOfficialRecruitmentSubpages(html, inputUrl);
     for (const subUrl of candidates) {
-      if (trace.budget.requests >= 12) break;
+      // Per source: sharing one allowance let the first companies of a run use it up for the others.
+      if (trace.requests >= MAX_SOURCE_REQUESTS || !trace.budget.hasRoom()) { unread = true; break; }
       try {
         const sub = await fetchPage(subUrl, trace);
         fetchedUrls.add((() => { try { return normalizeUrl(sub.url); } catch { return sub.url; } })());
         subpages.push({ url: sub.url, html: sub.html });
-      } catch {
-        // Subpage fetch failures are non-fatal; fall back to whatever pages succeeded.
+      } catch (error) {
+        // A page that is gone or closed to robots says nothing and never will; a timeout hides what it says.
+        if (isTemporary(error)) unread = true;
       }
     }
     if (subpages.length) {
@@ -398,12 +512,16 @@ export async function inspectOfficialEntryStatus(
   if (detection.url && ['open', 'reservation', 'briefing'].includes(detection.status)) {
     const normalizedEntry = (() => { try { return normalizeUrl(detection.url); } catch { return detection.url; } })();
     if (!fetchedUrls.has(normalizedEntry)) {
-      const ok = await verifyOfficialEntryUrl(detection.url, trace);
+      const ok = trace.budget.hasRoom() ? await verifyOfficialEntryUrl(detection.url, trace) : null;
+      if (ok === null) return { status: 'needs_review', url: null, signal: 'ENTRY_URL_UNREAD', incomplete: true };
       if (!ok) {
         return { status: 'needs_review', url: null, signal: 'ENTRY_URL_UNVERIFIED' };
       }
     }
   }
+  // Without the page that may hold the entry link, "closed" or "not yet" would only be a guess, and the next complete
+  // check would then announce an entry that had been open all along.
+  if (unread && detection.status !== 'open') return { ...detection, incomplete: true };
   return detection;
 }
 

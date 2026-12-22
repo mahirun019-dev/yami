@@ -856,3 +856,103 @@ test('an official entry is announced after a definite closed state, not when the
     } finally { restore(); }
   }
 });
+
+const siteUrl = 'https://www.example.co.jp/recruit/';
+const siteBody = '<h1>新卒採用</h1><section><h2>募集要項</h2><p>株式会社サンプルの新卒採用の応募資格、募集職種、初任給、勤務地、勤務時間、休日休暇、福利厚生について掲載しています。HOLIDAYS</p></section>';
+const sitePage = (extra: string, holidays = '年間休日120日') => `<html><head><title>新卒採用 | 株式会社サンプル</title></head><body><main>${siteBody.replace('HOLIDAYS', holidays)}${extra}</main></body></html>`;
+const siteEntry = '<a href="https://entry.example.jp/2028/form">2028年卒 エントリーはこちら</a>';
+const html = (body: string, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
+const siteTarget = (overrides: Partial<StoredTarget> = {}) => target({ id: 'site', company_name: '株式会社サンプル', source_type: 'official', url: siteUrl, normalized_url: siteUrl, snapshot: null, last_hash: null, snapshot_url: null, snapshot_source_type: null, ...overrides });
+const entryEvents = (db: MemoryD1) => [...db.events.values()].filter((event) => event.event_type === 'entry_open');
+
+test('an unread subpage leaves the stored entry state alone, so an entry open all along is never announced', async () => {
+  const db = new MemoryD1(); const row = siteTarget({ entry_status: 'open', entry_url: 'https://entry.example.jp/2028/form', entry_signal: '2028年卒' }); db.targets.set(row.id, row);
+  let broken = true;
+  // The entry link is on the subpage; the main page alone only shows last year's cohort.
+  const restore = setFetchPage((url) => url === siteUrl ? html(sitePage('<p>2027年卒の採用は終了しました。</p><a href="/recruit/requirements/">募集要項</a>'))
+    : url.includes('/requirements/') ? (broken ? html('', 503) : html(`<html><body><main><h1>2028年卒 募集要項</h1>${siteEntry}</main></body></html>`)) : html('<html><body>form</body></html>'));
+  try {
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'open'); assert.equal(row.status, 'active');
+    broken = false;
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'open'); assert.equal(entryEvents(db).length, 0);
+  } finally { restore(); }
+});
+
+test('every source reads its own subpages, however many companies share the run', async () => {
+  const db = new MemoryD1();
+  const urls = ['a', 'b', 'c', 'd', 'e'].map((name) => `https://${name}.example.co.jp/recruit/`);
+  urls.forEach((url, index) => { const row = siteTarget({ id: `site-${index}`, company_id: `c-${index}`, url, normalized_url: url, entry_status: null }); db.targets.set(row.id, row); });
+  const restore = setFetchPage((url) => urls.includes(url) ? html(sitePage('<a href="/recruit/requirements/">募集要項</a>'))
+    : url.includes('/requirements/') ? html(`<html><body><main><h1>2028年卒 募集要項</h1>${siteEntry}</main></body></html>`) : html('<html><body>form</body></html>'));
+  try {
+    await scheduled(envFor(db));
+    assert.deepEqual([...db.targets.values()].map((row) => row.entry_status), urls.map(() => 'open'));
+  } finally { restore(); }
+});
+
+test('an extra page is skipped rather than exceed the requests of a run, and changes nothing', () => {
+  const budget = runBudget();
+  budget.requests = 20; budget.waiting = 5;
+  assert.equal(budget.hasRoom(), true);
+  budget.waiting = 9;
+  assert.equal(budget.hasRoom(), false);
+});
+
+test('an opening is announced even when the page changed elsewhere, and once', async () => {
+  const db = new MemoryD1(); const row = siteTarget({ entry_status: null }); db.targets.set(row.id, row);
+  let page = sitePage('<p>2028年卒のエントリー受付は終了しました。</p>');
+  const restore = setFetchPage((url) => url === siteUrl ? html(page) : html('<html><body>form</body></html>'));
+  try {
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'closed');
+    page = sitePage(siteEntry, '年間休日128日、住宅手当あり');
+    await scheduled(envFor(db));
+    assert.equal(entryEvents(db).length, 1);
+    assert.equal(db.events.size, 2, 'the changed requirements are reported as well');
+    await scheduled(envFor(db));
+    assert.equal(db.events.size, 2);
+  } finally { restore(); }
+});
+
+test('checking everything by hand announces an opening instead of using it up', async () => {
+  const db = new MemoryD1(); const row = siteTarget({ entry_status: null }); db.targets.set(row.id, row);
+  let page = sitePage('<p>2028年卒のエントリー受付は終了しました。</p>');
+  const restore = setFetchPage((url) => url === siteUrl ? html(page) : html('<html><body>form</body></html>'));
+  try {
+    await scheduled(envFor(db));
+    page = sitePage(siteEntry);
+    await checkTarget(envFor(db), { ...row }, undefined, undefined, 'manual', true);
+    assert.equal(row.entry_status, 'open'); assert.equal(entryEvents(db).length, 1);
+    await scheduled(envFor(db));
+    assert.equal(entryEvents(db).length, 1);
+  } finally { restore(); }
+});
+
+test('a check that cannot tell keeps the last definite state, so the opening after it is still news', async () => {
+  const db = new MemoryD1(); const row = siteTarget({ entry_status: null }); db.targets.set(row.id, row);
+  let page = sitePage('<p>2028年卒のエントリー受付は終了しました。</p>');
+  const restore = setFetchPage((url) => url === siteUrl ? html(page) : html('<html><body>form</body></html>'));
+  try {
+    await scheduled(envFor(db));
+    page = sitePage('<p>2028年卒の皆さんへ</p>');
+    await scheduled(envFor(db)); await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'needs_review'); assert.equal(row.entry_signal, 'after:closed');
+    page = sitePage(siteEntry);
+    await scheduled(envFor(db));
+    assert.equal(entryEvents(db).length, 1);
+  } finally { restore(); }
+});
+
+test('MyNavi pages and company sites are checked in separate runs', async () => {
+  const db = new MemoryD1(); const site = siteTarget({ last_checked_at: null }); const mynavi = target({ last_checked_at: null }); db.targets.set(site.id, site); db.targets.set(mynavi.id, mynavi);
+  const restore = setFetchPage((url) => url === siteUrl ? html(sitePage(siteEntry)) : html(mynaviHtml('(株)Aiming')));
+  try {
+    await scheduled(envFor(db), '17 */6 * * *');
+    assert.equal(site.last_checked_at, null); assert.ok(mynavi.last_checked_at);
+    const before = mynavi.last_checked_at;
+    await scheduled(envFor(db), '47 */6 * * *');
+    assert.ok(site.last_checked_at); assert.equal(mynavi.last_checked_at, before);
+  } finally { restore(); }
+});
