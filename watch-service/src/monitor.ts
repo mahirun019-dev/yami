@@ -68,8 +68,8 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
   removePlatformModules($, entryScope);
   $(entryScope).find(MYNAVI_ENTRY_EXCLUDED).remove();
   const orderedNodes = $(entryScope).find('*').addBack().toArray();
-  const companyHeadIndex = orderedNodes.indexOf(companyHead[0]);
-  const isBeforeCompany = (node: any) => orderedNodes.indexOf(node) < companyHeadIndex;
+  const beforeCompany = new Set<any>(orderedNodes.slice(0, Math.max(0, orderedNodes.indexOf(companyHead[0]))));
+  const isBeforeCompany = (node: any) => beforeCompany.has(node);
 
   const openActions: Array<{ url: string | null; signal: string }> = [];
   const reservationActions: Array<{ url: string | null; signal: string }> = [];
@@ -99,11 +99,12 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
   if (reservationActions.length) return { status: 'reservation', ...reservationActions[0] };
 
   $(entryScope).find('p,li,dt,dd,span,strong,em,small,[role="status"]').each((_index, node) => {
-    const $node = $(node);
     if (isBeforeCompany(node)) return;
-    if ($node.closest(MYNAVI_ENTRY_EXCLUDED).length) return;
-    const label = mynaviEntryLabel($node.text());
+    const label = mynaviEntryLabel($(node).text());
     if (!label || label.length > 80) return;
+    if (!MYNAVI_ENTRY_CLOSED_LABEL.test(label) && !MYNAVI_ENTRY_RESERVATION_LABEL.test(label) && !MYNAVI_ENTRY_OPEN_LABEL.test(label)) return;
+    // Matching this long selector is slow: only for the few labels that would count.
+    if ($(node).closest(MYNAVI_ENTRY_EXCLUDED).length) return;
     if (MYNAVI_ENTRY_CLOSED_LABEL.test(label)) disabledSignal ||= label;
     else if (MYNAVI_ENTRY_RESERVATION_LABEL.test(label)) reservationActions.push({ url: null, signal: label });
     else if (MYNAVI_ENTRY_OPEN_LABEL.test(label)) textOnlyOpenSignal ||= label;
@@ -688,6 +689,22 @@ function repeatedMynaviCompanyCards($: CheerioAPI, node: any): boolean {
   return count(/検討リスト登録/g) >= 3 && count(/業種/g) >= 3 && count(/本社/g) >= 3;
 }
 
+/**
+ * The boxes in `root` that hold a list of company cards. A box without one has none further in either, so what is inside
+ * it is not read again: Workers Free allows 10 ms of CPU per request, and a check that goes over is killed with a 503.
+ */
+function repeatedCardBoxes($: CheerioAPI, root: any): any[] {
+  const top = $(root)[0];
+  if (!top || !repeatedMynaviCompanyCards($, top)) return [];
+  const without = new Set<any>();
+  return $(root).find('section,article,aside,[role="region"],div').toArray().filter((node: any) => {
+    for (let parent = node.parent; parent && parent !== top; parent = parent.parent) if (without.has(parent)) return false;
+    if (repeatedMynaviCompanyCards($, node)) return true;
+    without.add(node);
+    return false;
+  });
+}
+
 function captureMynaviExcludedSections($: CheerioAPI, companyInfo: any) {
   const excluded: Array<{ heading: string; selector: string; normalizedTextLength: number; reason: string }> = [];
   const explicitNodes = $(MYNAVI_RECOMMENDATION_DOM).toArray();
@@ -709,8 +726,8 @@ function captureMynaviExcludedSections($: CheerioAPI, companyInfo: any) {
   });
 
   if (companyInfo?.length) {
-    const candidates = $(companyInfo).find('section,article,aside,[role="region"],div').toArray()
-      .filter((node: any) => repeatedMynaviCompanyCards($, node) && !$(node).parents().toArray().some((parent: any) => explicitSet.has(parent)));
+    const candidates = repeatedCardBoxes($, companyInfo)
+      .filter((node: any) => !$(node).parents().toArray().some((parent: any) => explicitSet.has(parent)));
     const candidateSet = new Set(candidates);
     const smallest = candidates.filter((node: any) => !$(node).find('section,article,aside,[role="region"],div').toArray().some((child: any) => candidateSet.has(child)));
     for (const node of smallest) {
@@ -725,8 +742,7 @@ function captureMynaviExcludedSections($: CheerioAPI, companyInfo: any) {
 function removeRepeatedMynaviCompanyCards($: CheerioAPI, companyInfo: any) {
   if (!companyInfo?.length) return;
   const explicit = new Set($(MYNAVI_RECOMMENDATION_DOM).toArray());
-  const candidates = $(companyInfo).find('section,article,aside,[role="region"],div').toArray()
-    .filter((node: any) => repeatedMynaviCompanyCards($, node));
+  const candidates = repeatedCardBoxes($, companyInfo);
   const candidateSet = new Set(candidates);
   const smallest = candidates.filter((node: any) => !$(node).find('section,article,aside,[role="region"],div').toArray().some((child: any) => candidateSet.has(child)));
   for (const node of smallest) {
