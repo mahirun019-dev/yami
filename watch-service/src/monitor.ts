@@ -27,6 +27,18 @@ export type MynaviEntryDetection = {
   incomplete?: boolean;
 };
 
+// Match the graduation cohort used by YamiCompanyExtraction.year in Argon.
+const TARGET_COHORT = 2028;
+function olderCohort(inputUrl: string, targetYear: number): boolean {
+  try {
+    const url = new URL(inputUrl);
+    const year = url.hostname === 'job.mynavi.jp'
+      ? url.pathname.match(/^\/(\d{2})\//)?.[1]
+      : url.pathname.match(/\/(?:new[-_]?grads?|graduates?|freshers?|shinsotsu|saiyo|recruit)[/_-]?(20\d{2})(?:[\/._-]|$)/i)?.[1];
+    return Boolean(year && Number(year.length === 2 ? '20' + year : year) < targetYear);
+  } catch { return false; }
+}
+
 const MYNAVI_ENTRY_OPEN_LABEL = /^(?:エントリー|エントリーする|エントリー受付中|エントリーはこちら|応募する)$/;
 const MYNAVI_ENTRY_RESERVATION_LABEL = /^(?:(?:\d{1,2}(?:月|\/)\d{1,2}日?)?エントリー予約|エントリー予約(?:はこちら|受付中|する)?)$/;
 const MYNAVI_ENTRY_CLOSED_LABEL = /^(?:エントリー受付終了|エントリー終了|応募受付終了|受付終了|募集終了|受付を終了しました|エントリー受付を終了しました)$/;
@@ -54,13 +66,17 @@ function entryActionHref($: CheerioAPI, node: any, inputUrl: string): string | n
  * Reads only actionable Entry controls from the verified company's MyNavi content.
  * Ordinary page copy and shared/recommended-company modules never establish `open`.
  */
-export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviEntryDetection {
+export function detectMynaviEntryStatus(html: string, inputUrl: string, targetYear = TARGET_COHORT): MynaviEntryDetection {
+  if (olderCohort(inputUrl, targetYear)) return { status: 'needs_review', url: null, signal: 'PAST_COHORT' };
   const $ = load(html);
   const companyInfo = $('.companyInfo, #companyInfo').first();
   const companyHead = $('#companyHead').first();
   if (!companyInfo.length || !companyHead.find('h1').length) return { status: 'needs_review', url: null, signal: null };
 
   $(MYNAVI_RECOMMENDATION_DOM).remove();
+  const origin = new URL(inputUrl);
+  const corp = (u: URL) => u.pathname.match(/\/corp(\d+)(?:\/|$)/)?.[1] || u.searchParams.get('corpId');
+  const year = (u: URL) => u.pathname.match(/^\/(\d{2})\//)?.[1];
   const headAncestors = [companyHead[0], ...companyHead.parents().toArray()];
   const infoAncestors = new Set<any>([companyInfo[0], ...companyInfo.parents().toArray()]);
   const entryScope = headAncestors.find((node: any) => infoAncestors.has(node)) || companyInfo;
@@ -73,6 +89,7 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
 
   const openActions: Array<{ url: string | null; signal: string }> = [];
   const reservationActions: Array<{ url: string | null; signal: string }> = [];
+  const briefingActions: typeof openActions = [];
   let disabledSignal: string | null = null;
   let textOnlyOpenSignal: string | null = null;
 
@@ -82,21 +99,34 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
     const label = mynaviEntryLabel($node.attr('aria-label') || $node.attr('title') || $node.text());
     if (!label || /ログイン|ログアウト|会員登録|マイページ|お気に入り|検討リスト|予約リスト|リストに追加/.test(label)) return;
     const isOpenLabel = MYNAVI_ENTRY_OPEN_LABEL.test(label);
-    const isReservationLabel = MYNAVI_ENTRY_RESERVATION_LABEL.test(label);
-    if (!isOpenLabel && !isReservationLabel) return;
-    if (entryActionIsDisabled($, node)) {
+    const isBriefing = OFFICIAL_BRIEFING_LABEL.test(label) && /予約|申込|参加|エントリー|応募/.test(label);
+    const isReservationLabel = MYNAVI_ENTRY_RESERVATION_LABEL.test(label) || OFFICIAL_RESERVATION_LABEL.test(label);
+    if (!isOpenLabel && !isReservationLabel && !isBriefing) return;
+    if (inactiveAction(label)) return;
+    if (entryActionIsDisabled($, node) || $node.closest('.hidden,[hidden],[aria-hidden="true"]').length) {
       disabledSignal ||= label;
       return;
     }
     const href = entryActionHref($, node, inputUrl);
-    if ($node.is('a[href]') && !href) return;
-    if (href && /(?:\/login|\/signin|\/mypage\/login|member-login)/i.test(new URL(href).pathname)) return;
-    if (isOpenLabel) openActions.push({ url: href, signal: label });
-    else reservationActions.push({ url: href, signal: label });
+    if (!href) {
+      // Preserve visible JS-driven buttons without inventing a clickable URL.
+      if ($node.is('button') && isOpenLabel) openActions.push({ url: null, signal: label });
+      else textOnlyOpenSignal ||= label;
+      return;
+    }
+    const dest = new URL(href);
+    if (dest.origin !== origin.origin || dest.username || dest.password || sameAddress(href) === sameAddress(inputUrl)
+        || (corp(dest) && corp(dest) !== corp(origin)) || (year(dest) && year(dest) !== year(origin))) return;
+    if (isLoginOnly(dest.pathname)) return;
+    if (isBriefing) briefingActions.push({ url: href, signal: label });
+    else if (isReservationLabel || /reserve|reservation|pre[-_]?entry/i.test(dest.pathname)) reservationActions.push({ url: href, signal: label });
+    else openActions.push({ url: href, signal: label });
   });
 
   if (openActions.length) return { status: 'open', ...openActions[0] };
   if (reservationActions.length) return { status: 'reservation', ...reservationActions[0] };
+
+  if (briefingActions.length) return { status: 'briefing', ...briefingActions[0] };
 
   $(entryScope).find('p,li,dt,dd,span,strong,em,small,[role="status"]').each((_index, node) => {
     if (isBeforeCompany(node)) return;
@@ -106,11 +136,10 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string): MynaviE
     // Matching this long selector is slow: only for the few labels that would count.
     if ($(node).closest(MYNAVI_ENTRY_EXCLUDED).length) return;
     if (MYNAVI_ENTRY_CLOSED_LABEL.test(label)) disabledSignal ||= label;
-    else if (MYNAVI_ENTRY_RESERVATION_LABEL.test(label)) reservationActions.push({ url: null, signal: label });
+    else if (MYNAVI_ENTRY_RESERVATION_LABEL.test(label)) textOnlyOpenSignal ||= label;
     else if (MYNAVI_ENTRY_OPEN_LABEL.test(label)) textOnlyOpenSignal ||= label;
   });
 
-  if (reservationActions.length) return { status: 'reservation', ...reservationActions[0] };
   if (disabledSignal && MYNAVI_ENTRY_CLOSED_LABEL.test(disabledSignal)) return { status: 'closed', url: null, signal: disabledSignal };
   if (disabledSignal || textOnlyOpenSignal) return { status: 'needs_review', url: null, signal: disabledSignal || textOnlyOpenSignal };
   return { status: 'unavailable', url: null, signal: null };
@@ -120,6 +149,17 @@ const OFFICIAL_FORMAL_ENTRY_LABEL = /(?:^|\b)(?:entry|apply(?:\s+now)?)(?:\b|$)|
 // Longer button texts: 「2028年卒 エントリーはこちらから」「マイナビからエントリー」「応募フォームへ」. What merely explains entering is not a button.
 const OFFICIAL_LOOSE_ENTRY_LABEL = /(?:エントリー|応募)(?:する|は|受付中|フォーム|ページ|サイト|へ|$)/;
 const OFFICIAL_NOT_ENTRY_LABEL = /シート|方法|流れ|フロー|資格|条件|要項|書類|締め?切|期限|期間|について|とは|前に|状況|確認|個人情報|応募者|FAQ|Q&A|質問|社員|ブログ|結果|数/i;
+function inactiveAction(label: string): boolean {
+  return /終了|締切|締め切|満席|開始予定|準備中/.test(label) || OFFICIAL_FUTURE_LABEL.test(label);
+}
+
+function postingEntry(title: string, url: string, signal: string): MynaviEntryDetection {
+  if (isPastYearOnly(title, TARGET_COHORT)) return { status: 'needs_review', url: null, signal: 'PAST_COHORT' };
+  if (inactiveAction(title)) return { status: 'needs_review', url: null, signal: title };
+  const status = OFFICIAL_BRIEFING_LABEL.test(title) ? 'briefing' : OFFICIAL_RESERVATION_LABEL.test(title) ? 'reservation' : 'open';
+  return { status, url, signal: status === 'open' ? signal : title };
+}
+
 const OFFICIAL_RESERVATION_LABEL = /(?:プレエントリー|エントリー予約|先行エントリー|事前登録|pre[\s-]?entry)/i;
 const OFFICIAL_BRIEFING_LABEL = /(?:会社説明会|説明会(?:参加|予約|受付|申込|申し込み|はこちら)?|セミナー(?:予約|受付|申込|参加)?|オープン[・\s-]?カンパニー)/i;
 const OFFICIAL_CLOSED_LABEL = /(?:エントリー|応募|募集|受付|採用|選考)(?:受付)?(?:は|を|が)?(?:全て|すべて)?(?:終了|締め?切(?:りました|らせていただきました|り(?:ました)?$))/i;
@@ -152,14 +192,14 @@ function cohortText(year: number): string {
 function targetYearPattern(year: number): RegExp {
   const short = String(year).slice(-2);
   // 2028年3月卒業, 28年卒, 2028年4月入社, 2028 新卒採用; and 2027年度卒業, which is March 2028.
-  return new RegExp(`(?:${cohortText(year)}|(?<!\\d)${short}\\s*年?\\s*卒|${year - 1}年度\\s*(?:に|末)?\\s*(?:ご?卒業|修了)|\\/${year}(?:\\/|$|\\b)|${cohortUrl(year)})`, 'i');
+  return new RegExp(`(?:${cohortText(year)}|(?<!\\d)${short}\\s*年?\\s*(?:新卒|卒)|${year - 1}年度\\s*(?:に|末)?\\s*(?:ご?卒業|修了)|\\/${year}(?:\\/|$|\\b)|${cohortUrl(year)})`, 'i');
 }
 
 function pastYearsPattern(year: number): RegExp {
   const years = [year - 3, year - 2, year - 1];
   const parts = years.flatMap((y) => {
     const s = String(y).slice(-2);
-    return [cohortText(y), `(?<!\\d)${s}\\s*年?\\s*卒`, `\\/${y}(?:\\/|$)`, cohortUrl(y)];
+    return [cohortText(y), `(?<!\\d)${s}\\s*年?\\s*(?:新卒|卒)`, `\\/${y}(?:\\/|$)`, cohortUrl(y)];
   });
   return new RegExp(`(?:${parts.join('|')})`, 'i');
 }
@@ -174,7 +214,9 @@ function officialActionHref($: CheerioAPI, node: any, pageUrl: string): string |
   if (OFFICIAL_NON_HTML_EXT.test(href.trim())) return null;
   try {
     const resolved = new URL(href, pageUrl);
-    if (!['http:', 'https:'].includes(resolved.protocol)) return null;
+    if (!['http:', 'https:'].includes(resolved.protocol) || resolved.username || resolved.password) return null;
+    // /recruit/#entry and full absolute self-links are navigation, not application forms.
+    if (resolved.origin === new URL(pageUrl).origin && sameAddress(resolved.href) === sameAddress(pageUrl)) return null;
     if (PRIVATE_HOST.test(resolved.hostname) || /^\[.*\]$/.test(resolved.hostname)) return null;
     if (isLoginOnly(resolved.pathname)) return null;
     resolved.hash = '';
@@ -231,7 +273,7 @@ function isClosedNotice(text: string): boolean {
   return OFFICIAL_CLOSED_LABEL.test(text) && !OFFICIAL_CLOSED_CONDITION.test(text) && !/説明会|セミナー|インターン|オープン[・\s-]?カンパニー/.test(text);
 }
 
-export function findOfficialRecruitmentSubpages(html: string, inputUrl: string): string[] {
+export function findOfficialRecruitmentSubpages(html: string, inputUrl: string, targetYear = TARGET_COHORT): string[] {
   const $ = load(html);
   let base: URL;
   try { base = new URL(inputUrl); } catch { return []; }
@@ -251,10 +293,10 @@ export function findOfficialRecruitmentSubpages(html: string, inputUrl: string):
     if (seen.has(normalized)) return;
     const label = normalizeLine($node.attr('aria-label') || $node.attr('title') || $node.text());
     const combined = `${label} ${parsed.pathname}`;
-    if (isPastYearOnly(combined, 2028)) return;
+    if (isPastYearOnly(combined, targetYear)) return;
     let score = 0;
     if (/募集要項/.test(label)) score += 6;
-    if (targetYearPattern(2028).test(combined)) score += 5;
+    if (targetYearPattern(targetYear).test(combined)) score += 5;
     if (/エントリー|応募/.test(label)) score += 4;
     if (OFFICIAL_GUIDELINE_LABEL.test(label)) score += 3;
     if (OFFICIAL_SUBPAGE_PATH.test(parsed.pathname)) score += 3;
@@ -284,8 +326,9 @@ export function detectOfficialEntryStatus(
   html: string,
   inputUrl: string,
   subpages: Array<{ url: string; html: string }> = [],
-  targetYear = 2028,
+  targetYear = TARGET_COHORT,
 ): MynaviEntryDetection {
+  if (olderCohort(inputUrl, targetYear)) return { status: 'needs_review', url: null, signal: 'PAST_COHORT' };
   const targetRe = targetYearPattern(targetYear);
   const pastRe = pastYearsPattern(targetYear);
 
@@ -306,6 +349,7 @@ export function detectOfficialEntryStatus(
   const pages = [{ url: inputUrl, html }, ...subpages];
   for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
     const page = pages[pageIndex];
+    if (olderCohort(page.url, targetYear)) continue;
     const $ = load(page.html);
     $('script,style,noscript,template,svg').remove();
     const pageText = normalizeLine($('body').text());
@@ -342,7 +386,9 @@ export function detectOfficialEntryStatus(
       if (entryActionIsDisabled($, node)) return;
       const href = officialActionHref($, node, page.url);
       if (!href) return;
-      const label = normalizeLine($node.attr('aria-label') || $node.attr('title') || $node.text());
+      if ($node.closest('.hidden,[hidden],[aria-hidden="true"]').length) return;
+      if (olderCohort(href, targetYear) || (pageIndex > 0 && sameAddress(href) === sameAddress(inputUrl))) return;
+      const label = normalizeLine($node.attr('aria-label') || $node.attr('title') || $node.text().trim() || $node.find('img[alt]').first().attr('alt') || '');
       if (!label || label.length > 120) return;
       // A bare address as link text is a reference (e.g. a blog's /entry/2024/…), not an entry button.
       if (/^https?:\/\//i.test(label)) return;
@@ -356,12 +402,24 @@ export function detectOfficialEntryStatus(
       })();
       const isEntryPath = /(?:entry|apply|job|recruit|mypage|snar\.jp|hrmos\.co|openwork\.jp|mynavi\.jp|rikunabi\.com|i-web|axol\.jp|talent-clip)/i.test(href);
 
-      if (OFFICIAL_RESERVATION_LABEL.test(label)) {
-        reservations.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
+      // An invitation to register for an information session is not a formal application,
+      // even if the button also says エントリー. A plain platform logo needs corroborating text.
+      const destination = new URL(href);
+      const logo = destination.hostname === 'job.rikunabi.com' && /^\/job_descriptions\/[^/]+\/?$/.test(destination.pathname)
+        && /^リクナビ/.test(label);
+      const nearby = logo ? normalizeLine($node.closest('section,article,dl,div,td').text()) : '';
+      const briefingBanner = logo && nearby.length <= 220 && /説明会.{0,18}(?:開催中|受付中|予約|申込)/.test(nearby);
+      const briefingPath = /\/(?:seminar|briefing|setsumeikai)(?:[\/._-]|$)/i.test(destination.pathname);
+      if (OFFICIAL_BRIEFING_LABEL.test(label) || briefingBanner || (briefingPath && isEntryLabel(label))) {
+        const actionable = briefingBanner || /申込|申し込|エントリー|予約|応募|参加申請|受付|登録|フォーム|entry|apply/i.test(label);
+        if (actionable && !entryNotice($, node) && !inactiveAction(label) && !inactiveAction(nearby)) {
+          briefings.push({ url: href, label: briefingBanner ? '説明会 · リクナビ' : label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
+        }
         return;
       }
-      if (OFFICIAL_BRIEFING_LABEL.test(label) && !isEntryLabel(label)) {
-        briefings.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
+      if (OFFICIAL_RESERVATION_LABEL.test(label) || (isEntryLabel(label) && /\/(?:pre[-_]?entry|reserve|reservation)(?:[\/._-]|$)/i.test(destination.pathname))) {
+        if (inactiveAction(label) || entryNotice($, node)) return;
+        reservations.push({ url: href, label, score: (linkHasTarget ? 5 : 0) + (isEntryPath ? 2 : 0), hasTargetYear: linkHasTarget });
         return;
       }
       if (isEntryLabel(label)) {
@@ -388,8 +446,8 @@ export function detectOfficialEntryStatus(
   const usable = formalEntries.filter((entry) => !readNotices.has(sameAddress(entry.url)));
   const bestEntry = sortBest(usable)[0];
   if (!bestEntry && formalEntries.length && [...readNotices.values()].includes('closed')) targetYearClosedSignal ||= '受付終了';
-  const bestReservation = sortBest(reservations)[0];
-  const bestBriefing = sortBest(briefings)[0];
+  const bestReservation = sortBest(reservations.filter((item) => !readNotices.has(sameAddress(item.url))))[0];
+  const bestBriefing = sortBest(briefings.filter((item) => !readNotices.has(sameAddress(item.url))))[0];
 
   const yearTag = `${targetYear}年卒`;
   const buildSignal = (primary: string) => {
@@ -481,8 +539,9 @@ export async function inspectOfficialEntryStatus(
   html: string,
   inputUrl: string,
   trace: SourceTrace,
-  targetYear = 2028,
+  targetYear = TARGET_COHORT,
 ): Promise<MynaviEntryDetection> {
+  if (olderCohort(inputUrl, targetYear)) return { status: 'needs_review', url: null, signal: 'PAST_COHORT' };
   const fetchedUrls = new Set<string>([(() => { try { return normalizeUrl(inputUrl); } catch { return inputUrl; } })()]);
   const subpages: Array<{ url: string; html: string }> = [];
   let detection = detectOfficialEntryStatus(html, inputUrl, [], targetYear);
@@ -491,7 +550,7 @@ export async function inspectOfficialEntryStatus(
   // Follow up to 2 same-origin recruitment subpages when the main page alone doesn't confirm open 2028 entry + guidelines.
   const needsSubpage = detection.status !== 'open' || !(detection.signal || '').includes('募集要項');
   if (needsSubpage) {
-    const candidates = findOfficialRecruitmentSubpages(html, inputUrl);
+    const candidates = findOfficialRecruitmentSubpages(html, inputUrl, targetYear);
     for (const subUrl of candidates) {
       // Per source: sharing one allowance let the first companies of a run use it up for the others.
       if (trace.requests >= MAX_SOURCE_REQUESTS || !trace.budget.hasRoom()) { unread = true; break; }
@@ -550,7 +609,7 @@ export type RecruitmentAnalysis = {
   ignored: Record<string, number>;
   valid: boolean;
   /** Set only by adapters whose page states it (an ATS posting with its own apply route); otherwise unknown. */
-  entry?: { status: 'open'; url: string; signal: string };
+  entry?: MynaviEntryDetection;
 };
 
 export type SnapshotChange = {
@@ -1049,10 +1108,10 @@ function inspectHrmosJobPage(html: string, inputUrl: string, targetCompanyName?:
   const applyPath = url ? `${url.pathname.replace(/\/$/, '')}/apply` : '';
   const applyUrl = $('a.jsc-apply-trigger[href]:not(.sg-hide)').toArray().map((node) => {
     const href = $(node).attr('href');
-    if (!href) return null;
+    if (!href || entryActionIsDisabled($, node)) return null;
     try {
       const candidate = new URL(href, inputUrl);
-      return url && candidate.protocol === 'https:' && candidate.hostname === url.hostname && candidate.pathname === applyPath ? candidate.toString() : null;
+      return url && candidate.protocol === 'https:' && candidate.origin === url.origin && !candidate.username && !candidate.password && candidate.pathname === applyPath ? candidate.toString() : null;
     } catch { return null; }
   }).find(Boolean);
   if (applyUrl) lines.push(`応募ページ: ${applyUrl}`);
@@ -1067,7 +1126,7 @@ function inspectHrmosJobPage(html: string, inputUrl: string, targetCompanyName?:
     recruitmentTextLength: content.length, highConfidenceLines: uniqueLines.filter((line) => HIGH_CONFIDENCE_RECRUITMENT.test(line)),
     text, sections: section, excludedSections: [], identityMatched, detectedCompanyName,
     rawLines: $('body').length ? collectBlockLines($, $('body')[0]) : [], ignored, valid,
-    ...(valid && applyUrl ? { entry: { status: 'open' as const, url: applyUrl, signal: 'HRMOS 応募ボタン' } } : {}),
+    ...(valid && applyUrl ? { entry: postingEntry(title, applyUrl, 'HRMOS 応募ボタン') } : {}),
   };
 }
 
@@ -1141,7 +1200,7 @@ function inspectTalentioPage(html: string, inputUrl: string, targetCompanyName?:
     rawLines: uniqueLines, ignored, valid,
     // A published Talentio page with its apply form is open; an unpublished one is no longer served.
     ...(valid && applyUrl && url && new URL(applyUrl).pathname === `${url.pathname.replace(/\/$/, '')}/apply`
-      ? { entry: { status: 'open' as const, url: applyUrl, signal: 'Talentio 応募フォーム' } } : {}),
+      ? { entry: postingEntry(title, applyUrl, 'Talentio 応募フォーム') } : {}),
   };
 }
 

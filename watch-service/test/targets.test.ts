@@ -971,3 +971,21 @@ test('MyNavi pages and company sites are checked in separate runs', async () => 
     assert.ok(site.last_checked_at); assert.equal(mynavi.last_checked_at, before);
   } finally { restore(); }
 });
+
+test('MyNavi briefing registration remains silent until formal applications open, then notifies once', async () => {
+  const db = new MemoryD1();
+  const row = target({ entry_status: 'unavailable', snapshot: null, last_hash: null, health_status: 'healthy' });
+  db.targets.set(row.id, row);
+  let action = '<a href="/seminar">会社説明会を予約</a>';
+  const restore = setFetchPage(() => new Response(mynaviHtml('(株)Aiming', '年間休日124日', '(株)サクセス', action), { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+  try {
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'briefing');
+    assert.equal(db.events.size, 0);
+    action = '<a href="/entry">エントリーする</a>';
+    await scheduled(envFor(db));
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'open');
+    assert.deepEqual([...db.events.values()].map((e) => e.event_type), ['mynavi_entry_open']);
+  } finally { restore(); }
+});

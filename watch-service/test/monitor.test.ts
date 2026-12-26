@@ -391,6 +391,11 @@ test('HRMOS adapter reads server-rendered job body, company identity, canonical 
   assert.equal(result.identityMatched, true);
   assert.equal(result.detectedCompanyName, '株式会社Aiming');
   assert.match(result.text, /28卒\]インフラエンジニア/);
+  const posting = (title: string) => inspectRecruitmentContent(html.replaceAll('[28卒]インフラエンジニア', title), 'other', url, '株式会社Aiming').entry?.status;
+  assert.equal(posting('[28卒]インフラエンジニア'), 'open');
+  assert.equal(posting('[28卒]会社説明会'), 'briefing');
+  assert.equal(posting('[28卒]プレエントリー'), 'reservation');
+  assert.equal(posting('[27卒]インフラエンジニア'), 'needs_review');
   assert.match(result.text, /クラウド選定/);
   assert.match(result.text, /2028年3月卒業者/);
   assert.match(result.text, /\/jobs\/2210232845074915332\/apply/);
@@ -686,4 +691,45 @@ test('cohorts and entry buttons are recognised in the ways companies write them'
   }
   assert.equal(detectOfficialEntryStatus('<html><body><h1>2026年3月卒業の方</h1><a href="https://form.example/x">エントリー</a></body></html>', at).status, 'unavailable');
   assert.equal(detectOfficialEntryStatus('<html><body><h1>新卒採用</h1><a href="https://axol.jp/zw/s/abc_28/entry/agreement">エントリー</a></body></html>', at).status, 'open');
+});
+
+test('MyNavi checks cohort, employer and action type before reporting availability', () => {
+  const detect = (action: string, source = mynaviUrl) => detectMynaviEntryStatus(mynaviPage({ entryMarkup: action }), source);
+  const open = '<a href="/28/pc/corp292189/list.html">エントリー</a>';
+  assert.equal(detect(open).status, 'open');
+  assert.equal(detect(open, mynaviUrl.replace('/28/', '/27/')).signal, 'PAST_COHORT');
+  assert.notEqual(detect(open.replace('292189', '123')).status, 'open');
+  assert.notEqual(detect(open.replace('/28/', '/27/')).status, 'open');
+  assert.notEqual(detect('<div hidden>' + open + '</div>').status, 'open');
+  assert.equal(detect(open.replace('list.html', 'reserve/')).status, 'reservation');
+  assert.equal(detect(open.replace('エントリー', '会社説明会エントリー')).status, 'briefing');
+  assert.notEqual(detect(open.replace('エントリー', '会社説明会予約終了')).status, 'briefing');
+});
+
+test('official site navigation, hidden buttons and stale cohorts do not confirm applications', () => {
+  const url = 'https://example.org/recruit/information/';
+  const detect = (links: string, source = url) => detectOfficialEntryStatus('<h1>2028年卒</h1>' + links, source);
+  for (const link of ['#al-entry', '/recruit/information/#entry', url + '#entry', url, '/recruit/2027/entry/']) {
+    assert.equal(detect('<a href="' + link + '">ENTRY</a>').url, null);
+  }
+  const valid = '<a href="/apply/">ENTRY</a>';
+  assert.equal(detect('<div class="hidden">' + valid + '</div>').url, null);
+  assert.equal(detect(valid, 'https://example.org/newgrads2027/').signal, 'PAST_COHORT');
+  assert.equal(detect(valid, 'https://example.org/jobs/2027/').status, 'open');
+  assert.equal(detect('<a href="#entry">ENTRY</a>' + valid).url, 'https://example.org/apply/');
+});
+
+test('official image links require evidence of registration and prefer a separate formal application', () => {
+  const detect = (links: string) => detectOfficialEntryStatus('<h1>2028年卒</h1>' + links, 'https://example.org/recruit/');
+  const logo = '<a href="https://job.rikunabi.com/job_descriptions/abcd/"><img alt="リクナビ"></a>';
+  const image = '<a href="/form"><img alt="28年新卒説明会 申し込みフォームはこちら"></a>';
+  const pre = '<a href="/pre-entry">ENTRY</a>';
+  assert.equal(detect(logo).url, null);
+  assert.equal(detect('<div>会社説明会（オンライン）随時開催中' + logo + '</div>').status, 'briefing');
+  assert.equal(detect('<a href="/news/1">会社説明会のご報告</a>').url, null);
+  assert.equal(detect(image).status, 'briefing');
+  assert.equal(detect(image.replace('こちら', '満席')).url, null);
+  assert.equal(detect('<a href="/seminar">ENTRY</a>').status, 'briefing');
+  assert.equal(detect(pre + image).status, 'reservation');
+  assert.equal(detect(pre + image + '<a href="/apply">応募する</a>').status, 'open');
 });

@@ -394,7 +394,7 @@ async function finalizeMynaviEntryCheck(
   const baseline = previous === null;
   // entry_status is only written by verified healthy checks, so the stored previous state stays valid
   // evidence across a fetch failure. A definite non-open state followed by open always notifies.
-  let notify = !baseline && entryStatus === 'open' && ['unknown', 'unavailable', 'reservation', 'closed', 'needs_review'].includes(previous || '');
+  let notify = !baseline && entryStatus === 'open' && ['unknown', 'unavailable', 'reservation', 'briefing', 'closed', 'needs_review'].includes(previous || '');
   // An uncertain previous state (detector could not decide, or the page belonged to another company)
   // may hide an earlier open state, so notify only if the user has never been told this source opened.
   if (notify && (previous === 'needs_review' || recovering)) {
