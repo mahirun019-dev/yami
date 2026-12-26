@@ -586,6 +586,13 @@ test('MyNavi needs_review to open notifies only when the opening was never annou
     entryMarkup = '<a href="/entry">エントリーはこちら</a>';
     await scheduled(envFor(db)); assert.equal(row.entry_status, 'open');
     assert.equal(db.events.size, 1, 'an uncertain flicker does not repeat an opening that was already announced');
+    entryMarkup = '<a class="hidden" href="javascript:void(0)">エントリー</a>';
+    await scheduled(envFor(db));
+    assert.equal(row.entry_signal, 'HIDDEN_ENTRY');
+    entryMarkup = '<a href="/entry">エントリーはこちら</a>';
+    await scheduled(envFor(db));
+    assert.equal(row.entry_status, 'open');
+    assert.equal(db.events.size, 1, 'temporary hiding does not announce the same opening twice');
   } finally { restore(); }
 });
 

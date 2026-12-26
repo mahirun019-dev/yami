@@ -397,7 +397,8 @@ async function finalizeMynaviEntryCheck(
   let notify = !baseline && entryStatus === 'open' && ['unknown', 'unavailable', 'reservation', 'briefing', 'closed', 'needs_review'].includes(previous || '');
   // An uncertain previous state (detector could not decide, or the page belonged to another company)
   // may hide an earlier open state, so notify only if the user has never been told this source opened.
-  if (notify && (previous === 'needs_review' || recovering)) {
+  const hiddenBefore = previous === 'unavailable' && target.entry_signal === 'HIDDEN_ENTRY';
+  if (notify && (previous === 'needs_review' || hiddenBefore || recovering)) {
     const announced = await env.DB.prepare("SELECT id FROM watch_events WHERE watch_target_id=? AND event_type='mynavi_entry_open' LIMIT 1").bind(target.id).first<{ id: string }>();
     if (announced) notify = false;
   }

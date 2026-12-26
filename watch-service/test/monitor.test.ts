@@ -733,3 +733,16 @@ test('official image links require evidence of registration and prefer a separat
   assert.equal(detect(pre + image).status, 'reservation');
   assert.equal(detect(pre + image + '<a href="/apply">応募する</a>').status, 'open');
 });
+
+test('MyNavi hidden control is a missing public entry, not a failed check or proof of closure', () => {
+  const detect = (entryMarkup: string) => detectMynaviEntryStatus(mynaviPage({ entryMarkup }), mynaviUrl);
+  const hidden = '<li class="entry non"><a class="btn hidden" href="javascript:void(0)"><span>エントリー</span></a></li>';
+  assert.deepEqual(detect(hidden), { status: 'unavailable', url: null, signal: 'HIDDEN_ENTRY' });
+  assert.equal(detect('<div hidden><a href="/entry">応募する</a></div>').signal, 'HIDDEN_ENTRY');
+  assert.equal(detect(hidden + '<p>エントリー受付中</p>').status, 'needs_review');
+  assert.equal(detect(hidden + '<a href="/28/pc/corp999/list.html">エントリー</a>').status, 'needs_review');
+  assert.equal(detect(hidden + '<p>受付終了</p>').status, 'closed');
+  assert.equal(detect(hidden + '<a href="/reserve">エントリー予約</a>').status, 'reservation');
+  assert.equal(detect(hidden + '<a href="/seminar">会社説明会を予約</a>').status, 'briefing');
+  assert.equal(detect(hidden + '<a href="/entry">エントリー</a>').status, 'open');
+});

@@ -90,6 +90,9 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string, targetYe
   const openActions: Array<{ url: string | null; signal: string }> = [];
   const reservationActions: Array<{ url: string | null; signal: string }> = [];
   const briefingActions: typeof openActions = [];
+  let hiddenEntry = false;
+  // Ignore descendants and wrapper text belonging solely to a hidden entry control.
+  const hiddenControls = new Set<any>();
   let disabledSignal: string | null = null;
   let textOnlyOpenSignal: string | null = null;
 
@@ -103,7 +106,14 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string, targetYe
     const isReservationLabel = MYNAVI_ENTRY_RESERVATION_LABEL.test(label) || OFFICIAL_RESERVATION_LABEL.test(label);
     if (!isOpenLabel && !isReservationLabel && !isBriefing) return;
     if (inactiveAction(label)) return;
-    if (entryActionIsDisabled($, node) || $node.closest('.hidden,[hidden],[aria-hidden="true"]').length) {
+    const hidden = $node.closest('.hidden,[hidden],[aria-hidden="true"]').length ||
+      /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test($node.attr('style') || '');
+    if (hidden) {
+      if (isOpenLabel) hiddenEntry = true;
+      hiddenControls.add(node);
+      return;
+    }
+    if (entryActionIsDisabled($, node)) {
       disabledSignal ||= label;
       return;
     }
@@ -116,8 +126,11 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string, targetYe
     }
     const dest = new URL(href);
     if (dest.origin !== origin.origin || dest.username || dest.password || sameAddress(href) === sameAddress(inputUrl)
-        || (corp(dest) && corp(dest) !== corp(origin)) || (year(dest) && year(dest) !== year(origin))) return;
-    if (isLoginOnly(dest.pathname)) return;
+        || (corp(dest) && corp(dest) !== corp(origin)) || (year(dest) && year(dest) !== year(origin))
+        || isLoginOnly(dest.pathname)) {
+      textOnlyOpenSignal ||= label;
+      return;
+    }
     if (isBriefing) briefingActions.push({ url: href, signal: label });
     else if (isReservationLabel || /reserve|reservation|pre[-_]?entry/i.test(dest.pathname)) reservationActions.push({ url: href, signal: label });
     else openActions.push({ url: href, signal: label });
@@ -135,14 +148,18 @@ export function detectMynaviEntryStatus(html: string, inputUrl: string, targetYe
     if (!MYNAVI_ENTRY_CLOSED_LABEL.test(label) && !MYNAVI_ENTRY_RESERVATION_LABEL.test(label) && !MYNAVI_ENTRY_OPEN_LABEL.test(label)) return;
     // Matching this long selector is slow: only for the few labels that would count.
     if ($(node).closest(MYNAVI_ENTRY_EXCLUDED).length) return;
-    if (MYNAVI_ENTRY_CLOSED_LABEL.test(label)) disabledSignal ||= label;
+    if ($(node).closest('.hidden,[hidden],[aria-hidden="true"]').length) return;
+    if (hiddenControls.size && ($(node).parents().toArray().some(n => hiddenControls.has(n))
+        || $(node).find('a,button,[role="button"]').toArray().some(n => hiddenControls.has(n) && mynaviEntryLabel($(n).text()) === label))) return;
+    if (MYNAVI_ENTRY_CLOSED_LABEL.test(label)) disabledSignal = label;
     else if (MYNAVI_ENTRY_RESERVATION_LABEL.test(label)) textOnlyOpenSignal ||= label;
     else if (MYNAVI_ENTRY_OPEN_LABEL.test(label)) textOnlyOpenSignal ||= label;
   });
 
   if (disabledSignal && MYNAVI_ENTRY_CLOSED_LABEL.test(disabledSignal)) return { status: 'closed', url: null, signal: disabledSignal };
   if (disabledSignal || textOnlyOpenSignal) return { status: 'needs_review', url: null, signal: disabledSignal || textOnlyOpenSignal };
-  return { status: 'unavailable', url: null, signal: null };
+  // Keep the existing wire status and notification transition, but distinguish evidence in the app.
+  return { status: 'unavailable', url: null, signal: hiddenEntry ? 'HIDDEN_ENTRY' : null };
 }
 
 const OFFICIAL_FORMAL_ENTRY_LABEL = /(?:^|\b)(?:entry|apply(?:\s+now)?)(?:\b|$)|^(?:本)?エントリー(?:する|はこちら|受付中|フォーム)?$|^(?:新卒)?応募(?:する|はこちら|フォーム)?$|採用エントリー(?:受付開始|受付中|はこちら)?/i;
