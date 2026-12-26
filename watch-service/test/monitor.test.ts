@@ -282,6 +282,23 @@ test('company-specific 選考フロー additions are detected', () => {
   assert.equal(classifyChange(change.added.map((item) => item.text), change.sectionLabel), 'selection_updated');
 });
 
+test('MyNavi group recruitment verifies individual list members, not substrings or recommendations', () => {
+  const pageCompanyName = 'SBIグループ【SBIホールディングス(株)、(株)SBI新生銀行、(株)アプラス、昭和リース(株)、新生フィナンシャル(株)】[グループ募集]';
+  for (const expectedCompanyName of ['(株)SBI新生銀行', '株式会社ＳＢＩ新生銀行', 'SBIホールディングス', '新生フィナンシャル株式会社']) {
+    const result = analyzeMynavi({ pageCompanyName, expectedCompanyName });
+    assert.equal(evaluateIdentity(result), null, expectedCompanyName);
+    assert.equal(result.detectedCompanyName, pageCompanyName);
+  }
+  for (const expectedCompanyName of ['SBI', '新生銀行', 'SBI新生銀行サービス', 'SBI証券']) {
+    const result = analyzeMynavi({ pageCompanyName, expectedCompanyName, recommendation: ['SBI証券'] });
+    assert.equal(evaluateIdentity(result), 'identity_mismatch', expectedCompanyName);
+  }
+  const otherGroup = 'サンプルグループ［（株）青空，緑商事株式会社、赤山(株)］【グループ募集】';
+  assert.equal(analyzeMynavi({ pageCompanyName: otherGroup, expectedCompanyName: '緑商事' }).identityMatched, true);
+  assert.equal(analyzeMynavi({ pageCompanyName: '他社【取引先：A社、青空】[グループ募集]', expectedCompanyName: '青空' }).identityMatched, false);
+  assert.equal(analyzeMynavi({ pageCompanyName: '他社【取引先：A社、(株)SBI新生銀行】', expectedCompanyName: 'SBI新生銀行' }).identityMatched, false);
+});
+
 test('MyNavi identity mismatch is separated from extraction validity and blocks health', () => {
   const result = analyzeMynavi({ pageCompanyName: '(株)Aiming', expectedCompanyName: '別の企業' });
   assert.equal(result.identityMatched, false);

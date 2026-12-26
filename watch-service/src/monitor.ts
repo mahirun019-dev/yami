@@ -834,6 +834,22 @@ export function matchesCompanyIdentity(expected: string, actual: string): boolea
 
 type IdentityCandidate = { value: string; source: string; explicit: boolean };
 
+// Only MyNavi's company heading may declare a joint recruitment roster.
+// Keep the full heading for diagnostics; match each listed employer as a whole.
+function matchesHeading(expectedKey: string, candidate: IdentityCandidate): boolean {
+  if (identityKeyMatches(expectedKey, candidate.value)) return true;
+  if (candidate.source !== 'mynavi-company-heading' || expectedKey.length < 2) return false;
+  const heading = candidate.value.normalize('NFKC');
+  if (!/グループ(?:合同|一括)?(?:募集|採用)|合同募集/.test(heading)) return false;
+  for (const match of heading.matchAll(/【([^【】]+)】|\[([^\[\]]+)\]/g)) {
+    const roster = (match[1] ?? match[2]).replace(/^\s*(?:募集会社|募集企業|グループ募集|合同募集)\s*:\s*/, '');
+    if (roster.includes(':')) continue;
+    const members = roster.split(/[、,]/);
+    if (members.length > 1 && members.some(member => companyIdentityKey(member) === expectedKey)) return true;
+  }
+  return false;
+}
+
 function cleanIdentityCandidate(value: string): string {
   // Not at 「・」: it is part of names such as オリックス・システム株式会社.
   const head = normalizeLine(value).replace(/\s*(?:\||｜| - | – | — ).*$/, '');
@@ -1395,8 +1411,8 @@ export function inspectRecruitmentContent(html: string, sourceType: SourceType, 
   const text = allLines.join('\n').slice(0, 100_000);
   const identityCandidates = findIdentityCandidates($, sourceType, inputUrl);
   const expectedKey = targetCompanyName ? companyIdentityKey(targetCompanyName) : '';
-  const matchedCandidate = expectedKey ? identityCandidates.find((candidate) => identityKeyMatches(expectedKey, candidate.value)) : undefined;
-  const explicitMismatch = expectedKey ? identityCandidates.find((candidate) => candidate.explicit && !identityKeyMatches(expectedKey, candidate.value)) : undefined;
+  const matchedCandidate = expectedKey ? identityCandidates.find((candidate) => matchesHeading(expectedKey, candidate)) : undefined;
+  const explicitMismatch = expectedKey && !matchedCandidate ? identityCandidates.find((candidate) => candidate.explicit) : undefined;
   // MyNavi names the company in one heading, so that alone decides. A company site may name it anywhere.
   const mentioned = Boolean(targetCompanyName && !isMynavi && !matchedCandidate && pageMentionsCompany(html, targetCompanyName));
   const identityMatched = targetCompanyName

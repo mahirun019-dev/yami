@@ -589,6 +589,21 @@ test('MyNavi needs_review to open notifies only when the opening was never annou
   } finally { restore(); }
 });
 
+test('MyNavi group member recovers in place without announcing an initial opening', async () => {
+  const db = new MemoryD1();
+  const row = target({ company_name: '(株)SBI新生銀行', health_status: 'identity_mismatch', entry_status: null, last_success_at: null });
+  db.targets.set(row.id, row);
+  const heading = 'SBIグループ【SBIホールディングス(株)、(株)SBI新生銀行、(株)アプラス】[グループ募集]';
+  const restore = setFetchPage(() => new Response(mynaviHtml(heading, '年間休日124日', '別会社', '<a href="/entry">エントリーはこちら</a>'), { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+  try {
+    await scheduled(envFor(db));
+    assert.equal(row.health_status, 'healthy');
+    assert.equal(row.entry_status, 'open');
+    assert.equal(row.detected_company_name, heading);
+    assert.equal(db.events.size, 0);
+  } finally { restore(); }
+});
+
 test('MyNavi recovery from an identity mismatch does not repeat an already announced opening', async () => {
   const db = new MemoryD1();
   const row = target({ entry_status: 'closed', entry_status_changed_at: '2026-09-01T00:00:00.000Z', snapshot: null, last_hash: null, health_status: 'identity_mismatch' });
