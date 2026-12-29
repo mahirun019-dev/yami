@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import worker, { LOGIN_MAX_FAILURES_PER_CLIENT } from '../src/index';
+import worker, { LOGIN_MAX_FAILURES_PER_CLIENT, scheduledInJapan } from '../src/index';
 import type { Env } from '../src/types';
 
 class SQLiteD1 {
@@ -88,4 +88,30 @@ test('old unread events stay in the feed beyond the latest 100', async () => {
   const { events } = await (await call(db, 'GET', '/api/targets', token)).json() as { events: Array<{ id: string }> };
   assert.ok(events.some((event) => event.id === 'old-unread'));
   assert.equal(events.length, 101);
+});
+
+test('a scheduled run is handed to the placed fetch handler with a session that ends with it', async () => {
+  const db = database(true);
+  const sessions = () => Number(db.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()!.n);
+  const seen: Array<{ status: number; cron: unknown; sessions: number }> = [];
+  const env = envFor(db);
+  const context = { waitUntil() {} } as unknown as ExecutionContext;
+  env.SELF = { async fetch(input: RequestInfo, init?: RequestInit) {
+    const request = new Request(input as string, init as globalThis.RequestInit);
+    const { cron } = await request.clone().json() as { cron: unknown };
+    const response = await worker.fetch(request, env, context);
+    seen.push({ status: response.status, cron, sessions: sessions() });
+    return response;
+  } } as unknown as Fetcher;
+  await scheduledInJapan(env, '47 */6 * * *');
+  assert.deepEqual(seen, [{ status: 200, cron: '47 */6 * * *', sessions: 1 }]);
+  assert.equal(sessions(), 0, 'the session of the run is removed');
+
+  const outside = await worker.fetch(new Request('https://watch.example/api/scheduled-run', { method: 'POST', body: '{}' }), env, context);
+  assert.equal(outside.status, 401, 'nobody else can start a run');
+
+  let calls = 0;
+  env.SELF = { async fetch() { calls++; return new Response('{}', { status: 500 }); } } as unknown as Fetcher;
+  await assert.rejects(scheduledInJapan(env), /WATCH_RUN_INCOMPLETE/);
+  assert.equal(calls, 1); assert.equal(sessions(), 0);
 });

@@ -3,6 +3,7 @@
 ## Bounds and diagnostics
 
 - Two cron runs, `17 */6 * * *` for MyNavi pages and `47 */6 * * *` for company sites (UTC). Workers Free allows 50 outgoing requests per invocation, so each half has its own allowance.
+- Checks run in Japan: `placement` puts the fetch handler near Tokyo, and the cron handler, which Cloudflare starts anywhere in the world, hands its run to it through the `SELF` binding (`scheduledInJapan`, log event `watch_run_placed`). Some company sites (www.ochiai-if.co.jp) time out for visitors from abroad.
 - A run stops at 50 requests; the sources left over are deferred without touching their state. Extra pages (recruiting subpages, the entry form) are read only while every waiting source can still get its DNS, robots and page requests (`RunBudget.hasRoom`). One source uses at most 12 requests before its subpages are skipped.
 - Four sources run concurrently, as before. MIXI detail pages are read sequentially within a source.
 - A request has at most two attempts. A natural run shares at most three extra attempts across all sources.

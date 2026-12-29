@@ -9,6 +9,8 @@ export interface Env {
   DB: D1Database;
   WATCH_ACCESS_CODE: string;
   ALLOWED_ORIGIN: string;
+  /** This Worker itself: its fetch handler runs in Japan (`placement`), a cron handler anywhere in the world. */
+  SELF?: Fetcher;
 }
 
 export interface TargetRow {

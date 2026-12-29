@@ -8,6 +8,9 @@
   "preview_urls": false,
   "observability": { "enabled": true, "head_sampling_rate": 1, "redact_query_string": true },
   "triggers": { "crons": ["17 */6 * * *", "47 */6 * * *"] },
+  // Company sites are read from Japan: some drop connections from abroad. Cron handlers are not placed, so they call SELF.
+  "placement": { "region": "aws:ap-northeast-1" },
+  "services": [{ "binding": "SELF", "service": "careerflow-watch" }],
   "d1_databases": [
     {
       "binding": "DB",

@@ -555,6 +555,31 @@ export async function scheduled(env: Env, cron?: string) {
   if (failed || completed !== rows.results.length) throw new Error('WATCH_RUN_INCOMPLETE');
 }
 
+const RUN_PATH = '/api/scheduled-run';
+const RUN_SESSION_MS = 5 * 60_000;
+
+/** Cloudflare starts cron handlers wherever it has room, and some Japanese company sites drop connections from abroad.
+ * `placement` only covers fetch handlers, so the run is handed to this Worker's own, with a session of its own.
+ * Run here instead only when the hand-over was refused before anything started, never after a run that failed. */
+export async function scheduledInJapan(env: Env, cron?: string) {
+  if (!env.SELF) return scheduled(env, cron);
+  const token = crypto.randomUUID() + crypto.randomUUID();
+  const hash = await sha256(token);
+  const now = Date.now();
+  await env.DB.prepare('INSERT INTO sessions(token_hash,expires_at,created_at) VALUES(?,?,?)')
+    .bind(hash, new Date(now + RUN_SESSION_MS).toISOString(), new Date(now).toISOString()).run();
+  try {
+    const response = await env.SELF.fetch(`https://careerflow-watch.internal${RUN_PATH}`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ cron }),
+    });
+    console.info({ event: 'watch_run_placed', httpStatus: response.status, placement: response.headers.get('cf-placement') });
+    if (response.status === 401 || response.status === 404) return await scheduled(env, cron);
+    if (!response.ok) throw new Error('WATCH_RUN_INCOMPLETE');
+  } finally {
+    try { await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(hash).run(); } catch { /* It expires on its own. */ }
+  }
+}
+
 function healthCounts(results: Array<{ healthStatus: SourceHealthStatus }>) {
   return results.reduce<Record<SourceHealthStatus, number>>((counts, item) => {
     counts[item.healthStatus] += 1;
@@ -618,7 +643,7 @@ function sourceHealthPayload(inspection: Awaited<ReturnType<typeof inspectSource
 }
 
 export default {
-  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { ctx.waitUntil(scheduled(env, event.cron)); },
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { ctx.waitUntil(scheduledInJapan(env, event.cron)); },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const origin = request.headers.get('origin') || '';
@@ -630,6 +655,11 @@ export default {
     if (url.pathname === '/api/session' && request.method === 'DELETE') {
       const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || '';
       await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(token)).run();
+      return json({}, 200, origin);
+    }
+    if (url.pathname === RUN_PATH && request.method === 'POST') {
+      const { cron } = await request.json<{ cron?: string }>().catch(() => ({} as { cron?: string }));
+      try { await scheduled(env, cron); } catch { return json({ error: 'WATCH_RUN_INCOMPLETE' }, 500, origin); }
       return json({}, 200, origin);
     }
     if (url.pathname === '/api/targets' && request.method === 'GET') {
