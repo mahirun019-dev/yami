@@ -52,6 +52,10 @@ Company sites (`detectOfficialEntryStatus`):
 
 `0005_login_attempts.sql` adds one table, `login_attempts`, holding a SHA-256 client key and a timestamp per failed `/api/session` attempt. A client is limited after 5 failures in 15 minutes and all clients after 50, with HTTP 429 and `Retry-After: 900`. A successful login clears that client's failures; expired attempts and expired sessions are deleted on later logins. If the migration has not been applied yet, login keeps working without the limit and logs `LOGIN_RATE_LIMIT_UNAVAILABLE`, so apply the migration before deploying this Worker version.
 
+## Sessions
+
+A session lasts 30 days and is renewed for another 30 whenever it is used, written at most once a day, so a client that stays in use never has to enter the access code again. An expired session is never brought back, and the 5-minute session of a scheduled run is not renewed. A failed renewal is logged as `SESSION_RENEW_FAILED` and does not fail the request.
+
 ## Robots policy retrieval
 
 RFC 9309 sections 2.3.1.2-2.3.1.5 guide the robots fetch. Up to five consecutive HTTP redirects are followed manually, including public cross-authority destinations. Every destination uses the existing URL and public-DNS guards; loops, invalid locations and excessive redirects never grant access. Redirected rules are evaluated for the original authority, not the policy host.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import worker, { LOGIN_MAX_FAILURES_PER_CLIENT, scheduledInJapan } from '../src/index';
+import worker, { LOGIN_MAX_FAILURES_PER_CLIENT, SESSION_MS, scheduledInJapan } from '../src/index';
 import type { Env } from '../src/types';
 
 class SQLiteD1 {
@@ -76,6 +76,29 @@ test('disconnecting revokes the server session', async () => {
   assert.equal((await call(db, 'GET', '/api/targets', token)).status, 200);
   assert.equal((await call(db, 'DELETE', '/api/session', token)).status, 200);
   assert.equal((await call(db, 'GET', '/api/targets', token)).status, 401);
+});
+
+test('a session in use is renewed, at most once a day; an expired one and a scheduled run\'s are not', async () => {
+  const db = database(true);
+  const { token } = await (await login(db, 'correct-code')).json() as { token: string };
+  const expiry = () => (db.db.prepare('SELECT expires_at FROM sessions').get() as { expires_at: string }).expires_at;
+  const expireIn = (ms: number) => { const at = new Date(Date.now() + ms).toISOString(); db.db.prepare('UPDATE sessions SET expires_at=?').run(at); return at; };
+
+  const recent = expireIn(SESSION_MS - 3600_000);
+  assert.equal((await call(db, 'GET', '/api/targets', token)).status, 200);
+  assert.equal(expiry(), recent, 'renewed less than a day ago: nothing is written');
+
+  expireIn(60_000);
+  assert.equal((await call(db, 'GET', '/api/targets', token)).status, 200);
+  assert.ok(Date.parse(expiry()) > Date.now() + SESSION_MS - 60_000, 'a session about to end gets its full time again');
+
+  const run = expireIn(60_000);
+  assert.equal((await call(db, 'POST', '/api/scheduled-run', token)).status, 200);
+  assert.equal(expiry(), run, 'the short session of a scheduled run stays short');
+
+  const past = expireIn(-1000);
+  assert.equal((await call(db, 'GET', '/api/targets', token)).status, 401);
+  assert.equal(expiry(), past, 'an expired session is not brought back');
 });
 
 test('old unread events stay in the feed beyond the latest 100', async () => {

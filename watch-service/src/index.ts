@@ -5,12 +5,23 @@ import { CheckError, SourceTrace, checkError, runBudget } from './reliability';
 
 const json = (body: unknown, status = 200, origin = '*') => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS', vary: 'Origin' } });
 
-async function authenticate(request: Request, env: Env) {
+export const SESSION_MS = 30 * 864e5;
+/** A session in use is renewed at most this often, so polling does not write on every request. */
+export const SESSION_RENEW_MS = 864e5;
+
+/** `renews`: using the session keeps it going for another SESSION_MS. Not for a scheduled run's own short one. */
+async function authenticate(request: Request, env: Env, renews: boolean) {
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   if (!token) return false;
   const hash = await sha256(token);
   const row = await env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').bind(hash).first<{ expires_at: string }>();
-  return Boolean(row && row.expires_at > new Date().toISOString());
+  const now = Date.now();
+  if (!row || row.expires_at <= new Date(now).toISOString()) return false;
+  if (renews && row.expires_at < new Date(now + SESSION_MS - SESSION_RENEW_MS).toISOString()) {
+    try { await env.DB.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').bind(new Date(now + SESSION_MS).toISOString(), hash).run(); }
+    catch { console.error({ event: 'SESSION_RENEW_FAILED' }); }
+  }
+  return true;
 }
 
 export const LOGIN_WINDOW_MS = 15 * 60_000;
@@ -56,7 +67,7 @@ async function createSession(request: Request, env: Env, origin: string) {
   }
   try { await env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now.toISOString()).run(); } catch { /* Expired sessions are already rejected by authenticate(). */ }
   const token = crypto.randomUUID() + crypto.randomUUID();
-  const expires = new Date(now.getTime() + 30 * 864e5).toISOString();
+  const expires = new Date(now.getTime() + SESSION_MS).toISOString();
   await env.DB.prepare('INSERT INTO sessions(token_hash,expires_at,created_at) VALUES(?,?,?)').bind(await sha256(token), expires, now.toISOString()).run();
   return json({ token, expiresAt: expires }, 201, origin);
 }
@@ -651,7 +662,7 @@ export default {
     if (origin && !allowed) return json({ error: 'ORIGIN_DENIED' }, 403, 'null');
     if (request.method === 'OPTIONS') return json({}, 204, origin || env.ALLOWED_ORIGIN);
     if (url.pathname === '/api/session' && request.method === 'POST') return createSession(request, env, origin);
-    if (!(await authenticate(request, env))) return json({ error: 'UNAUTHORIZED' }, 401, origin);
+    if (!(await authenticate(request, env, url.pathname !== RUN_PATH))) return json({ error: 'UNAUTHORIZED' }, 401, origin);
     if (url.pathname === '/api/session' && request.method === 'DELETE') {
       const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || '';
       await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256(token)).run();
